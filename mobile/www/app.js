@@ -7117,14 +7117,24 @@
               aria-label="Cantidad de jabas de descarte"
             />
           </label>
-          <button
-            type="button"
-            class="guides-descarte-del"
-            data-descarte-del
-            aria-label="Quitar fila"
-          >
-            <span data-icon="trash"></span>
-          </button>
+          <div class="guides-descarte-actions">
+            <button
+              type="button"
+              class="guides-descarte-del"
+              data-descarte-del
+              aria-label="Quitar fila"
+            >
+              <span data-icon="trash"></span>
+            </button>
+            <button
+              type="button"
+              class="guides-descarte-add"
+              data-descarte-add
+              aria-label="Agregar lote de descarte"
+            >
+              <span data-icon="plus"></span>
+            </button>
+          </div>
         </div>`;
       })
       .join("");
@@ -11562,10 +11572,6 @@
       syncGuidesAjusteInput();
       saveStore();
     });
-    on("#btnGuidesDescarteAdd", "click", (e) => {
-      e.preventDefault();
-      addGuidesDescarteItem();
-    });
     on("#guidesDescarteList", "click", (e) => {
       const row = e.target?.closest?.("[data-descarte-id]");
       if (!row) return;
@@ -11576,6 +11582,10 @@
           return;
         }
         openPicker("guidesDescarteLote", itemId);
+        return;
+      }
+      if (e.target?.closest?.("[data-descarte-add]")) {
+        addGuidesDescarteItem();
         return;
       }
       if (e.target?.closest?.("[data-descarte-del]")) {

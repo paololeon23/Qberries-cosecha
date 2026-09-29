@@ -40,7 +40,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v487";
+  const APP_VERSION = "v488";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -2342,7 +2342,8 @@
       if (!row) return;
       const lote = String(row.lote || "").trim();
       if (!lote) return;
-      const key = lote.toUpperCase();
+      const etapa = normalizeFundo(row.etapa);
+      const key = `${etapa.toUpperCase()}|${lote.toUpperCase()}`;
       if (lMap.has(key)) return;
       lMap.set(key, {
         lote,
@@ -2350,6 +2351,7 @@
         modulo: String(row.modulo || "").trim(),
         turno: String(row.turno || "").trim(),
         variedad: String(row.variedad || "").trim(),
+        etapa,
       });
     });
 
@@ -2416,10 +2418,64 @@
     state.lotes = merged.lotes;
   }
 
-  function findLote(lote) {
+  function findLote(lote, etapa) {
     const key = String(lote || "").trim().toUpperCase();
     if (!key) return null;
-    return state.lotes.find((l) => String(l.lote).toUpperCase() === key) || null;
+    const fund = normalizeFundo(etapa);
+    const matches = state.lotes.filter((l) => String(l.lote).toUpperCase() === key);
+    if (fund && fund !== "Licapa III") {
+      const hit = matches.find((l) => normalizeFundo(l.etapa) === fund);
+      if (hit) return hit;
+      const custom = matches.find((l) => !normalizeFundo(l.etapa));
+      if (custom) return custom;
+      return null;
+    }
+    return matches[0] || null;
+  }
+
+  /** Licapa III usa cualquier lote de Licapa I o Licapa II. */
+  function loteMatchesFundo(row, fundo) {
+    const fund = normalizeFundo(fundo);
+    const etapa = normalizeFundo(row?.etapa);
+    if (!fund || fund === "Licapa III") {
+      return !etapa || etapa === "Licapa I" || etapa === "Licapa II";
+    }
+    return !etapa || etapa === fund;
+  }
+
+  /** Lotes del catálogo para el fundo elegido (etapa Licapa I / II). */
+  function lotesForEtapa(etapa) {
+    const fund = normalizeFundo(etapa);
+    if (!fund) return state.lotes.slice();
+    return state.lotes.filter((l) => loteMatchesFundo(l, fund));
+  }
+
+  function rowForGuiaLote(guia, fundo) {
+    const fund = normalizeFundo(fundo);
+    const code = String(guia?.codLote || "").trim();
+    if (code) {
+      const byCode = state.lotes.find((l) => String(l.codLote || "") === code);
+      if (byCode) return loteMatchesFundo(byCode, fund) ? byCode : null;
+    }
+    const row =
+      fund === "Licapa III" ? findLote(guia?.lote) : findLote(guia?.lote, fund);
+    return row && loteMatchesFundo(row, fund) ? row : null;
+  }
+
+  function fillGuiaFromLote(guia, row, loteLabel) {
+    guia.lote = String(loteLabel || row?.lote || "").trim();
+    guia.modulo = String(row?.modulo || "").trim();
+    guia.turno = String(row?.turno || "").trim();
+    guia.variedad = String(row?.variedad || "").trim();
+    guia.codLote = String(row?.codLote || "").trim();
+  }
+
+  function clearGuiaLote(guia) {
+    guia.lote = "";
+    guia.codLote = "";
+    guia.modulo = "";
+    guia.turno = "";
+    guia.variedad = "";
   }
 
   function addCustomGrupo(nombre) {
@@ -2439,20 +2495,24 @@
     return v;
   }
 
-  function addCustomLote(lote, modulo = "", turno = "", variedad = "") {
+  function addCustomLote(lote, modulo = "", turno = "", variedad = "", etapa = "") {
     const v = String(lote || "").trim();
     if (!v) return null;
     const extra = loadCustomCatalog();
+    const fund = normalizeFundo(etapa);
     const exists = extra.lotes.some(
-      (l) => String(l.lote).toUpperCase() === v.toUpperCase()
+      (l) =>
+        String(l.lote).toUpperCase() === v.toUpperCase() &&
+        normalizeFundo(l.etapa) === fund
     );
-    if (!exists && !findLote(v)) {
+    if (!exists && !findLote(v, fund)) {
       extra.lotes.push({
         lote: v,
         codLote: "",
         modulo: String(modulo || "").trim(),
         turno: String(turno || "").trim(),
         variedad: String(variedad || "").trim(),
+        etapa: fund,
       });
       saveCustomCatalog(extra);
     }
@@ -2464,13 +2524,15 @@
     const baseLotes = state.lotes.filter(
       (l) =>
         !extra.lotes.some(
-          (x) => String(x.lote).toUpperCase() === String(l.lote).toUpperCase()
+          (x) =>
+            String(x.lote).toUpperCase() === String(l.lote).toUpperCase() &&
+            normalizeFundo(x.etapa) === normalizeFundo(l.etapa)
         )
     );
     const merged = mergeCatalogs(baseGrupos, baseLotes, extra);
     state.grupos = merged.grupos;
     state.lotes = merged.lotes;
-    return findLote(v);
+    return findLote(v, fund);
   }
 
   function selectTrigger(icon, label, field, value, placeholder) {
@@ -2734,6 +2796,11 @@
 
     const guia = findGuia(guiaId);
     if (!guia) return;
+    if (kind === "lote" && !normalizeFundo(guia.fundo)) {
+      toast("Seleccione primero el fundo");
+      openPicker("fundo", guiaId);
+      return;
+    }
     state.picker = { kind, guiaId };
     const title = $("#pickerTitle");
     const query = $("#pickerQuery");
@@ -2744,7 +2811,7 @@
         kind === "fundo"
           ? "Seleccionar fundo"
           : kind === "lote"
-            ? "Buscar por lote"
+            ? `Buscar lote · ${normalizeFundo(guia.fundo)}`
             : "Buscar por grupo";
     }
     if (query) {
@@ -2868,7 +2935,7 @@
             primary: `Lote ${l.lote}`,
             secondary: blocked
               ? "Ya enviado · bloqueado"
-              : `${l.modulo || "—"} · T${l.turno || "—"} · ${l.variedad || l.codLote || ""}`.replace(
+              : `${l.etapa ? `${l.etapa} · ` : ""}${l.modulo || "—"} · T${l.turno || "—"} · ${l.variedad || l.codLote || ""}`.replace(
                   /\s·\s$/,
                   ""
                 ),
@@ -2895,17 +2962,19 @@
           raw: l,
         }));
     }
-    return state.lotes
+    const guiaFundo = normalizeFundo(findGuia(ctx.guiaId)?.fundo);
+    const anyEtapa = guiaFundo === "Licapa III";
+    return lotesForEtapa(guiaFundo)
       .filter((l) => {
         if (!q) return true;
         const loteQuery = q.replace(/^lote\s*/i, "").trim();
-        const hay = `${l.lote} ${l.codLote || ""}`.toLowerCase();
+        const hay = `${l.lote} ${l.codLote || ""} ${l.modulo || ""} ${l.turno || ""} ${l.variedad || ""} ${l.etapa || ""}`.toLowerCase();
         return hay.includes(loteQuery);
       })
       .map((l) => ({
-        key: l.lote,
+        key: anyEtapa && l.codLote ? l.codLote : l.lote,
         primary: `Lote ${l.lote}`,
-        secondary: `${l.modulo || "—"} · T${l.turno || "—"} · ${l.variedad || l.codLote || ""}`.replace(/\s·\s$/, ""),
+        secondary: (anyEtapa && l.etapa ? `${l.etapa} · ` : "") + `${l.modulo || "—"} · T${l.turno || "—"} · ${l.variedad || l.codLote || ""}`.replace(/\s·\s$/, ""),
         raw: l,
       }));
   }
@@ -2930,7 +2999,11 @@
     } else if (state.picker && findGuia(state.picker.guiaId)) {
       const guia = findGuia(state.picker.guiaId);
       if (state.picker.kind === "lote") {
-        selected = guia?.lote || "";
+        const pickedFundo = normalizeFundo(guia?.fundo);
+        selected =
+          pickedFundo === "Licapa III" && guia?.codLote
+            ? guia.codLote
+            : guia?.lote || "";
       } else if (state.picker.kind === "fundo") {
         selected = normalizeFundo(guia?.fundo || "");
       } else {
@@ -2939,10 +3012,13 @@
     }
 
     if (!items.length) {
+      const emptyFundo = normalizeFundo(findGuia(state.picker?.guiaId)?.fundo);
       const emptyMsg =
         state.picker?.kind === "guidesDescarteLote"
           ? "Primero elija lotes en las guías de arriba."
-          : "Sin resultados.";
+          : state.picker?.kind === "lote" && emptyFundo
+            ? `Sin lotes para ${emptyFundo}.`
+            : "Sin resultados.";
       list.innerHTML = `<div class="picker-empty">${emptyMsg}</div>`;
       return;
     }
@@ -3029,26 +3105,34 @@
       const fundo = normalizeFundo(v);
       if (!FUNDO_OPTIONS.includes(fundo)) return;
       guia.fundo = fundo;
+      if (guia.lote) {
+        const row = rowForGuiaLote(guia, fundo);
+        if (!row) clearGuiaLote(guia);
+        else fillGuiaFromLote(guia, row, guia.lote);
+      }
       saveStore();
+      pruneGuidesDescarteAgainstGuias();
       closePicker();
       renderCards();
       if ($("#guidesSummaryModal") && !$("#guidesSummaryModal").hidden) {
         renderGuidesSummaryCard();
       }
-      toast(`Fundo ${fundo}`);
+      toast(guia.lote ? `Fundo ${fundo}` : `Fundo ${fundo} · elija el lote`);
       return;
     }
 
     if (ctx.kind === "grupo") {
       guia.grupo = v;
+    } else if (normalizeFundo(guia.fundo) === "Licapa III") {
+      const row =
+        state.lotes.find((l) => String(l.codLote || "") === v) || findLote(v);
+      if (row) fillGuiaFromLote(guia, row, row.lote || v);
+      else guia.lote = v;
     } else {
-      const row = findLote(v);
-      guia.lote = v;
-      if (row) {
-        if (row.modulo) guia.modulo = row.modulo;
-        if (row.turno) guia.turno = row.turno;
-        if (row.variedad) guia.variedad = row.variedad;
-        if (row.codLote) guia.codLote = row.codLote;
+      const row = findLote(v, guia.fundo);
+      if (row) fillGuiaFromLote(guia, row, v);
+      else {
+        guia.lote = v;
       }
     }
     saveStore();
@@ -3171,7 +3255,9 @@
       $("#btnPickerVariedad")?.focus({ preventScroll: true });
       return;
     }
-    const row = addCustomLote(lote, modulo, turno, variedad);
+    const etapa =
+      ctx.kind === "lote" ? normalizeFundo(findGuia(ctx.guiaId)?.fundo) : "";
+    const row = addCustomLote(lote, modulo, turno, variedad, etapa);
     if (row) applyPickerValue(row.lote);
   }
 
@@ -6823,7 +6909,7 @@
       if (!lote) return;
       const key = lote.toUpperCase();
       if (map.has(key)) return;
-      const row = findLote(lote);
+      const row = findLote(lote, g.fundo);
       map.set(key, {
         lote,
         codLote: String(g.codLote || row?.codLote || "").trim(),
@@ -7117,14 +7203,24 @@
               aria-label="Cantidad de jabas de descarte"
             />
           </label>
-          <button
-            type="button"
-            class="guides-descarte-del"
-            data-descarte-del
-            aria-label="Quitar fila"
-          >
-            <span data-icon="trash"></span>
-          </button>
+          <div class="guides-descarte-actions">
+            <button
+              type="button"
+              class="guides-descarte-del"
+              data-descarte-del
+              aria-label="Quitar fila"
+            >
+              <span data-icon="trash"></span>
+            </button>
+            <button
+              type="button"
+              class="guides-descarte-add"
+              data-descarte-add
+              aria-label="Agregar lote de descarte"
+            >
+              <span data-icon="plus"></span>
+            </button>
+          </div>
         </div>`;
       })
       .join("");
@@ -11562,10 +11658,6 @@
       syncGuidesAjusteInput();
       saveStore();
     });
-    on("#btnGuidesDescarteAdd", "click", (e) => {
-      e.preventDefault();
-      addGuidesDescarteItem();
-    });
     on("#guidesDescarteList", "click", (e) => {
       const row = e.target?.closest?.("[data-descarte-id]");
       if (!row) return;
@@ -11576,6 +11668,10 @@
           return;
         }
         openPicker("guidesDescarteLote", itemId);
+        return;
+      }
+      if (e.target?.closest?.("[data-descarte-add]")) {
+        addGuidesDescarteItem();
         return;
       }
       if (e.target?.closest?.("[data-descarte-del]")) {

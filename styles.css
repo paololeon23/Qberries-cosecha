@@ -6792,7 +6792,7 @@ html.is-android body.kb-open .export-preview {
 }
 .guides-descarte-row {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr) 36px;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr) auto;
   gap: 8px;
   align-items: end;
 }
@@ -6842,9 +6842,22 @@ html.is-android body.kb-open .export-preview {
   color: #c4b5a8;
   font-weight: 700;
 }
+.guides-descarte-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.guides-descarte-actions .guides-descarte-add {
+  width: 37px;
+  height: 37px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #1f7540 0%, #1b6b3a 100%);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(27, 107, 58, 0.18);
+}
 .guides-descarte-del {
-  width: 36px;
-  height: 44px;
+  width: 37px;
+  height: 37px;
   border: 0;
   border-radius: 12px;
   background: #fde8ec;
