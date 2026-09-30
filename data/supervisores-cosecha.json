@@ -7,8 +7,8 @@
     "macroPartida": "COSTO DE COSECHA",
     "actividad": "SUPERVISOR DE COSECHA"
   },
-  "count": 77,
-  "updatedAt": "2026-09-07T11:15:00.000Z",
+  "count": 80,
+  "updatedAt": "2026-09-30T19:52:00.000Z",
   "byDni": {
     "18851808": {
       "nombre": "AGUIRRE NORIEGA MARCO ANTONIO",
@@ -536,7 +536,7 @@
       "encargadoDni": "77795510"
     },
     "81560694": {
-      "nombre": "VILLANUEVA JACKELINE",
+      "nombre": "VILLANUEVA FLORES JACKELINE",
       "cargo": "SUPERVISOR DE COSECHA",
       "celular": "",
       "supervisorGlobal": "VERDE PINILLOS LUIS PABLITO",
@@ -548,6 +548,27 @@
       "celular": "",
       "supervisorGlobal": "VERDE PINILLOS LUIS PABLITO",
       "encargadoDni": "77795510"
+    },
+    "44456891": {
+      "nombre": "PONCE RUIZ FERNANDO",
+      "cargo": "SUPERVISOR DE COSECHA",
+      "celular": "",
+      "supervisorGlobal": "",
+      "encargadoDni": ""
+    },
+    "73130060": {
+      "nombre": "TELLO BAZAURI LUISA KATHERINE",
+      "cargo": "SUPERVISOR DE COSECHA",
+      "celular": "",
+      "supervisorGlobal": "",
+      "encargadoDni": ""
+    },
+    "76357590": {
+      "nombre": "TRUJILLO MENDOZA ROSMEL KENYI",
+      "cargo": "SUPERVISOR DE COSECHA",
+      "celular": "",
+      "supervisorGlobal": "",
+      "encargadoDni": ""
     }
   },
   "supervisorGlobalDefault": {
