@@ -16,15 +16,26 @@
  *
  * ENDPOINTS
  *  POST { action: "registrarGuias", data: {...} }
- *  GET  ?action=listarGuias&fecha=YYYY-MM-DD&dni=70839380&limit=200
+ *  GET  ?action=listarGuias
+ *       ?action=listarGuias&fecha=YYYY-MM-DD
+ *       ?action=listarGuias&fechaDesde=YYYY-MM-DD&fechaHasta=YYYY-MM-DD
+ *       ?action=listarGuias&fechas=YYYY-MM-DD,YYYY-MM-DD
+ *       extra: &dni=70839380&limit=250
+ *  POST { action: "listarGuias", fechaDesde, fechaHasta, fechas, dni, limit }
  *  GET/POST action=ping
+ *
+ *  Sin fecha: trae AYER + HOY (America/Lima).
+ *  Con fecha: solo ese día. Con fechaDesde/fechaHasta o fechas: ese rango.
+ *  Cada ítem trae TODAS las columnas, listas separadas por coma.
+ *  GET/POST listarGuias es SOLO LECTURA: no borra, no migra, no toca celdas.
  *
  * HOJA DATA-GUIAS (cada guardado = UNA FILA NUEVA, se acumula):
  * NOMBRE SUPERVISOR | DNI SUPERVISOR | FECHA | GRUPO LIC | TOTAL JARRAS | TOTAL JABAS |
  * JARRAS DESCARTE | JABAS DESCARTE | FUNDO | LOTES | LOTES DESCARTE | JABAS DESCARTE DISTRIBUCION |
- * N° GUIAS | CANTIDAD GUIAS | REGISTRO MANUAL | HORA SUBIDA
+ * N° GUIAS | CANTIDAD GUIAS | REGISTRO MANUAL | HORA SUBIDA | SEND ID
  * - Cada subida agrega fila (12:00 y 18:00 = 2 filas). No pisa la anterior.
- * - Anti-duplicado solo por sendId (reintento de red del mismo envío).
+ * - Anti-duplicado: columna SEND ID. El reintento de mañana NO pega otra fila.
+ * - 12:00 y 18:00 sí son 2 filas si se guarda dos veces (sendId distinto).
  * - TOTAL JARRAS / TOTAL JABAS / CANTIDAD GUIAS / REGISTRO MANUAL: números (para sumar fácil)
  * - JARRAS DESCARTE: siempre 0 (la app solo registra jabas de descarte)
  * - JABAS DESCARTE: suma total de jabas DESCARTE / DESHIDRATADO. 0 = vacío
@@ -54,7 +65,8 @@ var HEADERS = [
   'N° GUIAS',
   'CANTIDAD GUIAS',
   'REGISTRO MANUAL',
-  'HORA SUBIDA'
+  'HORA SUBIDA',
+  'SEND ID'
 ];
 
 var FUNDO_ORDER_ = ['Licapa I', 'Licapa II', 'Licapa III'];
@@ -118,6 +130,15 @@ function doPost(e) {
     if (action === 'ping') {
       return jsonOut_({ ok: true, api: 'guias', ts: nowIso_() });
     }
+    if (action === 'listarGuias') {
+      var listedPost = listarGuias_(mergeListarParams_(body, data));
+      return jsonOut_({
+        ok: true,
+        api: 'guias',
+        action: 'listarGuias',
+        data: listedPost
+      });
+    }
     if (action === 'registrarGuias' || action === 'sync_guias_cosecha') {
       var saved = registrarGuias_(data);
       return jsonOut_({
@@ -156,27 +177,159 @@ function buildSendId_(d) {
   );
 }
 
+function sendIdCol_() {
+  var i = HEADERS.indexOf('SEND ID');
+  return i >= 0 ? i + 1 : 0;
+}
+
+/** Propiedades del script: recuerda sendId ~14 días (más que la caché de 6 h). */
+function propsHasSendId_(sendId) {
+  sendId = clean_(sendId);
+  if (!sendId || sendId === '||||') return false;
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var raw = props.getProperty(sendIdKey_(sendId));
+    if (!raw) return false;
+    var at = Number(raw) || 0;
+    if (at && Date.now() - at > 14 * 24 * 60 * 60 * 1000) {
+      try {
+        props.deleteProperty(sendIdKey_(sendId));
+      } catch (_) {}
+      return false;
+    }
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 /**
- * ¿Este sendId ya se guardó bien?
- * Solo LEE la caché. Nunca marca aquí (si falla el Sheet, el reintento debe poder escribir).
+ * ¿Este sendId ya está en el Sheet?
+ * La caché dura 6 h; la columna SEND ID queda para el reintento de mañana.
+ */
+function sheetHasSendId_(sendId) {
+  sendId = clean_(sendId);
+  if (!sendId || sendId === '||||') return false;
+  var col = sendIdCol_();
+  if (!col) return false;
+  var sh = sheetRead_();
+  var lastRow = sh.getLastRow();
+  if (lastRow < 2) return false;
+  var start = Math.max(2, lastRow - 1999);
+  var n = lastRow - start + 1;
+  var values = sh.getRange(start, col, n, 1).getDisplayValues();
+  for (var i = values.length - 1; i >= 0; i--) {
+    if (clean_(values[i][0]) === sendId) return true;
+  }
+  return false;
+}
+
+/**
+ * Reintento de filas viejas sin SEND ID: mismo DNI + fecha + totales + N° + hora.
+ * No bloquea un segundo guardado del día (sendId / hora distintos).
+ */
+function sheetHasSamePayload_(d, supervisorDni) {
+  d = d || {};
+  var session = d.session && typeof d.session === 'object' ? d.session : {};
+  var totals = d.totals && typeof d.totals === 'object' ? d.totals : {};
+  var fecha =
+    normalizeFechaRow_(d.fecha || session.fecha) || limaTodayIso_();
+  var dni = digits_(supervisorDni);
+  if (!dni || !fecha) return false;
+  var jarras = number_(totals.jarras);
+  var jabas = number_(totals.jabas);
+  var cantidad = number_(totals.cantidadGuias || totals.guias);
+  var ajuste = number_(
+    d.ajusteJarras != null
+      ? d.ajusteJarras
+      : totals.ajusteJarras != null
+        ? totals.ajusteJarras
+        : session.ajusteJarras
+  );
+  var descJabas = number_(
+    d.descarteJabas != null
+      ? d.descarteJabas
+      : totals.descarteJabas != null
+        ? totals.descarteJabas
+        : session.descarteJabas
+  );
+  var rawSaved = clean_(d.horaGuardado || d.savedAt || '');
+  if (!rawSaved) return false;
+  var hora = formatHora_(rawSaved);
+  if (!hora) return false;
+
+  var sh = sheetRead_();
+  var lastRow = sh.getLastRow();
+  if (lastRow < 2) return false;
+  var start = Math.max(2, lastRow - 399);
+  var n = lastRow - start + 1;
+  var values = sh.getRange(start, 1, n, HEADERS.length).getDisplayValues();
+  for (var i = values.length - 1; i >= 0; i--) {
+    var row = values[i];
+    if (digits_(row[1]) !== dni) continue;
+    if (normalizeFechaRow_(row[2]) !== fecha) continue;
+    if (number_(row[4]) !== jarras) continue;
+    if (number_(row[5]) !== jabas) continue;
+    if (number_(row[7]) !== descJabas) continue;
+    if (number_(row[13]) !== cantidad) continue;
+    if (number_(row[14]) !== ajuste) continue;
+    if (clean_(row[15]) !== hora) continue;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * ¿Este envío ya se guardó?
+ * Caché → Properties → columna SEND ID → huella de fila (reintentos viejos).
  */
 function isDuplicateSend_(d) {
   var sendId = buildSendId_(d);
   if (!sendId || sendId === '||||') return false;
   var key = sendIdKey_(sendId);
   try {
-    var cache = CacheService.getScriptCache();
-    if (cache.get(key)) return true;
+    if (CacheService.getScriptCache().get(key)) return true;
+  } catch (_) {}
+  try {
+    if (propsHasSendId_(sendId)) {
+      markSendIdDone_(d);
+      return true;
+    }
+  } catch (_) {}
+  try {
+    if (sheetHasSendId_(sendId)) {
+      markSendIdDone_(d);
+      return true;
+    }
+  } catch (_) {}
+  try {
+    var dni = digits_(
+      d.supervisorDni ||
+        (d.session && d.session.supervisorDni) ||
+        (d.operator && d.operator.dni) ||
+        d.securityCode ||
+        ''
+    );
+    if (sheetHasSamePayload_(d, dni)) {
+      markSendIdDone_(d);
+      return true;
+    }
   } catch (_) {}
   return false;
 }
 
-/** Marcar sendId solo cuando el Sheet ya se escribió. */
+/** Marcar sendId en caché + Properties cuando el Sheet ya se escribió. */
 function markSendIdDone_(d) {
   var sendId = buildSendId_(d);
   if (!sendId || sendId === '||||') return;
   try {
     CacheService.getScriptCache().put(sendIdKey_(sendId), '1', 21600);
+  } catch (_) {}
+  try {
+    PropertiesService.getScriptProperties().setProperty(
+      sendIdKey_(sendId),
+      String(Date.now())
+    );
   } catch (_) {}
 }
 
@@ -220,6 +373,7 @@ function registrarGuias_(d) {
         updated: false,
         duplicate: true,
         rows: 0,
+        sendId: buildSendId_(d),
         supervisorNombre: supervisorNombre,
         supervisorDni: supervisorDni
       };
@@ -481,13 +635,16 @@ function saveGuiasSummary_(d, session, guias, totals, supervisorNombre, supervis
     numerosTxt,
     cantidadGuias,
     ajuste, // REGISTRO MANUAL (aumento o descuento)
-    formatHora_(d.horaGuardado || d.savedAt || new Date())
+    formatHora_(d.horaGuardado || d.savedAt || new Date()),
+    buildSendId_(d)
   ];
 
   var sh = sheet_();
   var newRow = sh.getLastRow() + 1;
   sh.getRange(newRow, 1, 1, HEADERS.length).setValues([row]);
   sh.getRange(newRow, 2).setNumberFormat('@').setValue(String(supervisorDni));
+  var sendCol = sendIdCol_();
+  if (sendCol) sh.getRange(newRow, sendCol).setNumberFormat('@');
   return {
     created: true,
     updated: false,
@@ -528,57 +685,207 @@ function normalizeFundo_(value) {
   return 'Licapa I';
 }
 
+function limaTodayIso_() {
+  return Utilities.formatDate(new Date(), 'America/Lima', 'yyyy-MM-dd');
+}
+
+function addDaysIso_(iso, days) {
+  var m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return '';
+  var dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  dt.setUTCDate(dt.getUTCDate() + Number(days || 0));
+  var y = dt.getUTCFullYear();
+  var mo = dt.getUTCMonth() + 1;
+  var da = dt.getUTCDate();
+  return (
+    y +
+    '-' +
+    (mo < 10 ? '0' + mo : String(mo)) +
+    '-' +
+    (da < 10 ? '0' + da : String(da))
+  );
+}
+
+function isIsoDay_(value) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(String(value || ''));
+}
+
+function mergeListarParams_(body, data) {
+  body = body && typeof body === 'object' ? body : {};
+  data = data && typeof data === 'object' && !Array.isArray(data) ? data : {};
+  return {
+    fecha: body.fecha || data.fecha,
+    fechas: body.fechas || data.fechas,
+    fechaDesde: body.fechaDesde || body.desde || data.fechaDesde || data.desde,
+    fechaHasta: body.fechaHasta || body.hasta || data.fechaHasta || data.hasta,
+    dni: body.dni || data.dni || body.supervisorDni || data.supervisorDni,
+    limit: body.limit || data.limit
+  };
+}
+
 /**
- * GET listarGuias — filas del día (rápido, lee solo columnas necesarias).
- * ?action=listarGuias&fecha=2026-09-01&dni=70839380&limit=200
+ * Fechas a devolver.
+ * - fecha=YYYY-MM-DD → solo ese día
+ * - fechaDesde + fechaHasta → rango inclusive
+ * - fechas=YYYY-MM-DD,YYYY-MM-DD → lista
+ * - sin fecha → AYER + HOY (Lima)
+ */
+function collectFechas_(params) {
+  params = params || {};
+  var set = {};
+  function add(value) {
+    var f = normalizeFechaRow_(value);
+    if (isIsoDay_(f)) set[f] = true;
+  }
+  var fechasRaw = params.fechas;
+  if (Array.isArray(fechasRaw)) {
+    for (var i = 0; i < fechasRaw.length; i++) add(fechasRaw[i]);
+  } else if (fechasRaw) {
+    var parts = String(fechasRaw).split(/[,;|\s]+/);
+    for (var p = 0; p < parts.length; p++) add(parts[p]);
+  }
+  var desde = normalizeFechaRow_(params.fechaDesde || params.desde);
+  var hasta = normalizeFechaRow_(params.fechaHasta || params.hasta);
+  if (isIsoDay_(desde) || isIsoDay_(hasta)) {
+    if (!isIsoDay_(desde)) desde = hasta;
+    if (!isIsoDay_(hasta)) hasta = desde;
+    if (desde > hasta) {
+      var tmp = desde;
+      desde = hasta;
+      hasta = tmp;
+    }
+    var cursor = desde;
+    var guard = 0;
+    while (cursor && cursor <= hasta && guard < 400) {
+      add(cursor);
+      cursor = addDaysIso_(cursor, 1);
+      guard++;
+    }
+  }
+  add(params.fecha);
+  var keys = [];
+  for (var k in set) {
+    if (set.hasOwnProperty(k)) keys.push(k);
+  }
+  if (!keys.length) {
+    var today = limaTodayIso_();
+    add(today);
+    add(addDaysIso_(today, -1));
+    keys = [];
+    for (var k2 in set) {
+      if (set.hasOwnProperty(k2)) keys.push(k2);
+    }
+  }
+  keys.sort();
+  return {
+    fechas: keys,
+    fechaDesde: keys[0] || '',
+    fechaHasta: keys[keys.length - 1] || '',
+    set: set
+  };
+}
+
+function splitCsv_(text) {
+  var raw = clean_(text);
+  if (!raw) return [];
+  var parts = String(raw).split(',');
+  var out = [];
+  for (var i = 0; i < parts.length; i++) {
+    var v = clean_(parts[i]);
+    if (v) out.push(v);
+  }
+  return out;
+}
+
+/**
+ * GET/POST listarGuias — todas las columnas, por fecha o rango.
+ * Sin fecha: ayer + hoy. Orden: más reciente primero.
  */
 function listarGuias_(params) {
   params = params || {};
-  var fecha =
-    normalizeFechaRow_(params.fecha) ||
-    Utilities.formatDate(new Date(), 'America/Lima', 'yyyy-MM-dd');
+  var filter = collectFechas_(params);
   var dniFilter = digits_(params.dni);
-  var limit = Math.min(500, Math.max(1, number_(params.limit) || 200));
+  var limit = Math.min(2000, Math.max(1, number_(params.limit) || 500));
 
-  var sh = sheet_();
+  var sh = sheetRead_();
   var lastRow = sh.getLastRow();
   if (lastRow < 2) {
-    return { fecha: fecha, count: 0, items: [] };
+    return {
+      fecha: filter.fechaHasta || limaTodayIso_(),
+      fechas: filter.fechas,
+      fechaDesde: filter.fechaDesde,
+      fechaHasta: filter.fechaHasta,
+      count: 0,
+      matched: 0,
+      scanned: 0,
+      limit: limit,
+      items: []
+    };
   }
 
-  var data = sh.getRange(2, 1, lastRow - 1, HEADERS.length).getValues();
+  // Lee TODAS las filas de datos (2 → lastRow). No filtra por fundo.
+  // getDisplayValues: la fecha se compara como se ve en el Sheet (evita desfase UTC).
+  var width = Math.max(HEADERS.length, sh.getLastColumn());
+  var dataRows = lastRow - 1;
+  var data = sh.getRange(2, 1, dataRows, width).getDisplayValues();
   var items = [];
+  var matched = 0;
   for (var i = data.length - 1; i >= 0; i--) {
     var row = data[i];
     var rowFecha = normalizeFechaRow_(row[2]);
-    if (rowFecha !== fecha) continue;
+    if (!filter.set[rowFecha]) continue;
     var rowDni = digits_(row[1]);
     if (dniFilter && rowDni.indexOf(dniFilter) < 0) continue;
+    matched++;
 
-    items.push({
-      supervisorNombre: clean_(row[0]).toUpperCase(),
-      supervisorDni: rowDni,
-      fecha: rowFecha,
-      grupoLic: clean_(row[3]),
-      totalJarras: number_(row[4]),
-      totalJabas: number_(row[5]),
-      descarteJarras: number_(row[6]),
-      descarteJabas: number_(row[7]),
-      fundo: clean_(row[8]),
-      lotes: clean_(row[9]),
-      lotesDescarte: clean_(row[10]),
-      jabasDescarteDistribucion: clean_(row[11]),
-      numerosGuias: clean_(row[12]),
-      cantidadGuias: number_(row[13]),
-      registroManual: number_(row[14]),
-      horaSubida: clean_(row[15]),
-      rowNum: i + 2,
-      subido: true
-    });
-    if (items.length >= limit) break;
+    var lotesTxt = clean_(row[9]);
+    var lotesDescarteTxt = clean_(row[10]);
+    var jabasDescTxt = clean_(row[11]);
+    var numerosTxt = clean_(row[12]);
+
+    if (items.length < limit) {
+      items.push({
+        supervisorNombre: clean_(row[0]).toUpperCase(),
+        supervisorDni: rowDni,
+        fecha: rowFecha,
+        grupoLic: clean_(row[3]),
+        totalJarras: number_(row[4]),
+        totalJabas: number_(row[5]),
+        descarteJarras: number_(row[6]),
+        descarteJabas: number_(row[7]),
+        fundo: clean_(row[8]),
+        lotes: lotesTxt,
+        lotesLista: splitCsv_(lotesTxt),
+        lotesDescarte: lotesDescarteTxt,
+        lotesDescarteLista: splitCsv_(lotesDescarteTxt),
+        jabasDescarteDistribucion: jabasDescTxt,
+        jabasDescarteLista: splitCsv_(jabasDescTxt).map(function (n) {
+          return number_(n);
+        }),
+        numerosGuias: numerosTxt,
+        numerosGuiasLista: splitCsv_(numerosTxt),
+        cantidadGuias: number_(row[13]),
+        registroManual: number_(row[14]),
+        horaSubida: clean_(row[15]),
+        sendId: clean_(row[16]),
+        rowNum: i + 2,
+        subido: true
+      });
+    }
   }
 
-  return { fecha: fecha, count: items.length, items: items };
+  return {
+    fecha: filter.fechaHasta || limaTodayIso_(),
+    fechas: filter.fechas,
+    fechaDesde: filter.fechaDesde,
+    fechaHasta: filter.fechaHasta,
+    count: items.length,
+    matched: matched,
+    scanned: data.length,
+    limit: limit,
+    truncated: matched > items.length,
+    items: items
+  };
 }
 
 function normalizeFechaRow_(value) {
@@ -586,10 +893,38 @@ function normalizeFechaRow_(value) {
     return Utilities.formatDate(value, 'America/Lima', 'yyyy-MM-dd');
   }
   var s = clean_(value);
+  if (!s) return '';
+  // 2026-10-21 o 2026-10-21 12:00:00
   if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  // 21/10/2026 o 21-10-2026 (día/mes/año Perú)
+  var m = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})/);
+  if (m) {
+    var dd = Number(m[1]);
+    var mm = Number(m[2]);
+    var yy = Number(m[3]);
+    if (dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12) {
+      return (
+        yy +
+        '-' +
+        (mm < 10 ? '0' + mm : String(mm)) +
+        '-' +
+        (dd < 10 ? '0' + dd : String(dd))
+      );
+    }
+  }
   return s;
 }
 
+/** Solo lectura. GET / listar NUNCA escribe, migra ni borra celdas. */
+function sheetRead_() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw new Error('No hay spreadsheet activo. Abre el Sheet de Guías.');
+  var sh = ss.getSheetByName(SHEET_NAME);
+  if (!sh) throw new Error('No existe la hoja ' + SHEET_NAME);
+  return sh;
+}
+
+/** Escritura (registrarGuias). No borra filas; solo completa encabezado SEND ID si falta. */
 function sheet_() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) throw new Error('No hay spreadsheet activo. Abre el Sheet de Guías.');
@@ -608,100 +943,17 @@ function headersMatchWanted_(headers) {
 }
 
 /**
- * Migra layout antiguo → nuevo (sin TOTAL GUIAS duplicado; AJUSTE → REGISTRO MANUAL).
- * Reescribe datos mapeando por nombre de columna (no pierde filas).
+ * Completa SEND ID en el encabezado si falta. NUNCA borra ni reescribe filas.
  */
-function migrateSheetLayout_(sh) {
+function ensureSendIdHeader_(sh) {
   var lastCol = Math.max(sh.getLastColumn(), 1);
-  var lastRow = sh.getLastRow();
   var headers = sh.getRange(1, 1, 1, lastCol).getDisplayValues()[0];
-  if (headersMatchWanted_(headers)) {
-    styleHeaders_(sh);
-    return;
+  for (var i = 0; i < headers.length; i++) {
+    if (clean_(headers[i]).toUpperCase() === 'SEND ID') return;
   }
-
-  var idx = {};
-  for (var c = 0; c < headers.length; c++) {
-    var key = clean_(headers[c]).toUpperCase();
-    if (key) idx[key] = c;
-  }
-  function colOf(name) {
-    var k = String(name || '').toUpperCase();
-    return idx.hasOwnProperty(k) ? idx[k] : -1;
-  }
-
-  if (lastRow < 2) {
-    sh.clear();
-    writeHeaders_(sh);
-    return;
-  }
-
-  var dataRowCount = Math.max(0, lastRow - 1);
-  var data = dataRowCount
-    ? sh.getRange(2, 1, dataRowCount, lastCol).getValues()
-    : [];
-  var out = [];
-  for (var r = 0; r < data.length; r++) {
-    var row = data[r];
-    var nTxt = colOf('N° GUIAS') >= 0 ? clean_(row[colOf('N° GUIAS')]) : '';
-    var cantidad = countGuiasFromList_(nTxt);
-    if (!cantidad && colOf('CANTIDAD GUIAS') >= 0) {
-      cantidad = number_(row[colOf('CANTIDAD GUIAS')]);
-    }
-    if (!cantidad && colOf('TOTAL GUIAS') >= 0) {
-      cantidad = number_(row[colOf('TOTAL GUIAS')]);
-    }
-    var fundoRaw = colOf('FUNDO') >= 0 ? clean_(row[colOf('FUNDO')]) : '';
-    var fundoParts = fundoRaw ? fundoRaw.split(/,| - /) : [];
-    var fundoTxt = formatFundosSheet_(fundoParts);
-
-    var descJarras = 0;
-    var descJabas = 0;
-    if (colOf('JARRAS DESCARTE') >= 0) {
-      descJarras = number_(row[colOf('JARRAS DESCARTE')]);
-    } else if (colOf('DESCARTE DESHIDRATADO') >= 0) {
-      descJarras = number_(row[colOf('DESCARTE DESHIDRATADO')]);
-    }
-    if (colOf('JABAS DESCARTE') >= 0) {
-      descJabas = number_(row[colOf('JABAS DESCARTE')]);
-    }
-
-    out.push([
-      colOf('NOMBRE SUPERVISOR') >= 0 ? row[colOf('NOMBRE SUPERVISOR')] : '',
-      colOf('DNI SUPERVISOR') >= 0 ? String(row[colOf('DNI SUPERVISOR')]) : '',
-      colOf('FECHA') >= 0 ? row[colOf('FECHA')] : '',
-      colOf('GRUPO LIC') >= 0 ? row[colOf('GRUPO LIC')] : '',
-      colOf('TOTAL JARRAS') >= 0 ? row[colOf('TOTAL JARRAS')] : '',
-      colOf('TOTAL JABAS') >= 0 ? row[colOf('TOTAL JABAS')] : '',
-      descJarras,
-      descJabas,
-      fundoTxt,
-      colOf('LOTES') >= 0 ? row[colOf('LOTES')] : '',
-      colOf('LOTES DESCARTE') >= 0 ? row[colOf('LOTES DESCARTE')] : '',
-      colOf('JABAS DESCARTE DISTRIBUCION') >= 0
-        ? row[colOf('JABAS DESCARTE DISTRIBUCION')]
-        : '',
-      nTxt,
-      cantidad,
-      colOf('REGISTRO MANUAL') >= 0
-        ? number_(row[colOf('REGISTRO MANUAL')])
-        : colOf('AJUSTE') >= 0
-          ? number_(row[colOf('AJUSTE')])
-          : colOf('AUMENTO') >= 0
-            ? number_(row[colOf('AUMENTO')])
-            : colOf('DESCUENTO') >= 0
-              ? number_(row[colOf('DESCUENTO')])
-              : 0,
-      colOf('HORA SUBIDA') >= 0 ? row[colOf('HORA SUBIDA')] : ''
-    ]);
-  }
-
-  sh.clear();
-  writeHeaders_(sh);
-  if (out.length) {
-    sh.getRange(2, 1, out.length, HEADERS.length).setValues(out);
-    sh.getRange(2, 2, out.length, 1).setNumberFormat('@');
-  }
+  var col = HEADERS.indexOf('SEND ID') + 1;
+  if (col < 1) return;
+  sh.getRange(1, col).setValue('SEND ID').setFontWeight('bold').setBackground('#e00b29').setFontColor('#ffffff');
 }
 
 function styleHeaders_(sh) {
@@ -714,6 +966,8 @@ function styleHeaders_(sh) {
   if (sh.getLastRow() >= 2) {
     var dniRows = Math.max(0, sh.getLastRow() - 1);
     sh.getRange(2, 2, dniRows, 1).setNumberFormat('@');
+    var sendCol = sendIdCol_();
+    if (sendCol) sh.getRange(2, sendCol, dniRows, 1).setNumberFormat('@');
   }
 }
 
@@ -721,26 +975,13 @@ function ensureHeaders_(sh) {
   var lastRow = sh.getLastRow();
   var first = lastRow ? clean_(sh.getRange(1, 1).getValue()).toUpperCase() : '';
   if (!lastRow || !first) {
-    sh.clear();
     writeHeaders_(sh);
     return;
   }
   if (first !== HEADERS[0].toUpperCase()) {
     throw new Error('La hoja "' + sh.getName() + '" tiene encabezados incompatibles');
   }
-
-  // Quitar columnas vacías en el medio del encabezado
-  var headerCount = Math.max(sh.getLastColumn(), 1);
-  var headers = sh.getRange(1, 1, 1, headerCount).getDisplayValues()[0];
-  for (var col = headers.length; col >= 1; col--) {
-    if (!clean_(headers[col - 1])) {
-      try {
-        sh.deleteColumn(col);
-      } catch (_) {}
-    }
-  }
-
-  migrateSheetLayout_(sh);
+  ensureSendIdHeader_(sh);
 }
 
 function writeHeaders_(sh) {
@@ -825,64 +1066,4 @@ function clean_(v) {
 
 function digits_(v) {
   return String(clean_(v) || '').replace(/\D/g, '');
-}
-
-/** Prueba rápida desde el editor */
-function testPing() {
-  Logger.log(doGet({ parameter: { action: 'ping' } }).getContent());
-}
-
-/** Simula un POST de la app (sin escribir si falla validación). */
-function testRegistrarGuias() {
-  var fake = {
-    postData: {
-      contents: JSON.stringify({
-        action: 'registrarGuias',
-        data: {
-          sendId: 'test-editor-' + Date.now(),
-          savedAt: new Date().toISOString(),
-          fecha: Utilities.formatDate(new Date(), 'America/Lima', 'yyyy-MM-dd'),
-          fundo: 'Licapa I - Licapa II',
-          grupoLic: 'LIC 01',
-          supervisorNombre: 'TEST EDITOR',
-          supervisorDni: '00000000',
-          guias: [
-            {
-              numeroGuia: '123456',
-              fundo: 'Licapa I',
-              lote: '5',
-              modulo: 'M1',
-              turno: '1',
-              jarras: 12,
-              jabas: 1
-            },
-            {
-              numeroGuia: '123457',
-              fundo: 'Licapa II',
-              lote: '9',
-              modulo: 'M1',
-              turno: '2',
-              jarras: 24,
-              jabas: 2
-            }
-          ],
-          descarteJarras: 0,
-          descarteJabas: 2,
-          descarteItems: [
-            { lote: '30', modulo: 'M1', turno: '7', jabas: 1 },
-            { lote: '29', modulo: 'M1', turno: '7', jabas: 1 }
-          ],
-          totals: {
-            guias: 2,
-            cantidadGuias: 2,
-            jarras: 36,
-            jabas: 3,
-            descarteJarras: 0,
-            descarteJabas: 2
-          }
-        }
-      })
-    }
-  };
-  Logger.log(doPost(fake).getContent());
 }

@@ -7,7 +7,7 @@
     "macroPartida": "COSTO DE COSECHA",
     "actividad": "SUPERVISOR DE COSECHA"
   },
-  "count": 80,
+  "count": 81,
   "updatedAt": "2026-09-30T19:52:00.000Z",
   "byDni": {
     "18851808": {
@@ -565,6 +565,13 @@
     },
     "76357590": {
       "nombre": "TRUJILLO MENDOZA ROSMEL KENYI",
+      "cargo": "SUPERVISOR DE COSECHA",
+      "celular": "",
+      "supervisorGlobal": "",
+      "encargadoDni": ""
+    },
+    "12345678": {
+      "nombre": "PRUEBA ALZA",
       "cargo": "SUPERVISOR DE COSECHA",
       "celular": "",
       "supervisorGlobal": "",

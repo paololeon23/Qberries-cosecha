@@ -1,4 +1,4 @@
-const CACHE = "qb-supervisores-v488";
+const CACHE = "qb-supervisores-v490";
 const CORE_ASSETS = [
   "/",
   "/index.html",
@@ -14,7 +14,6 @@ const CORE_ASSETS = [
   "/api-config.js",
   "/app.js",
   "/icons.js",
-  "/native-bridge.js",
   "/manifest.json",
   "/assets/logo-qberries.png",
   "/assets/icon-192.png",

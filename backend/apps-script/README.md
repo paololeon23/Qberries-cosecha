@@ -53,8 +53,9 @@ Si dice `UNAUTHORIZED` / `Falta configurar API_TOKEN`, el deploy en Google es vi
 | … | … | … | Licapa / II / III | LIC 01 | 156 | 13 | 2 | LT5-M1-T1 | 111111 | hora |
 
 ### Anti-duplicado / offline
-- **Sheet:** cada subida **agrega** una fila (12:00 y 18:00 = 2 filas). No pisa.
-- **App:** cola local; cada guardado tiene id único y se reenvía al reconectar.
+- **Sheet:** cada subida **agrega** una fila (12:00 y 18:00 = 2 filas si se guarda dos veces).
+- **SEND ID:** columna en DATA-GUIAS. Si el celular reenvía mañana el mismo envío, responde `duplicate:true` y **no** pega otra fila.
+- **App:** cola local; cada guardado tiene `sendId` único y se reenvía al reconectar.
 
 ## Endpoints supervisores (`Code.gs`)
 - `ping`
@@ -64,6 +65,7 @@ Si dice `UNAUTHORIZED` / `Falta configurar API_TOKEN`, el deploy en Google es vi
 ## Endpoints guías (`Code-guias.gs`)
 - `ping`
 - `registrarGuias`
+- `listarGuias` (GET o POST) — todas las columnas. Sin fecha: ayer + hoy. Con `fecha`, `fechaDesde`/`fechaHasta` o `fechas`.
 
 ## 3) Excel → carpeta Drive → `Code-excel-drive.gs`
 Sube el `.xlsx` a Drive **por tipo** (no se mezclan):

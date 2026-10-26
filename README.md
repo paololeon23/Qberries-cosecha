@@ -1,6 +1,6 @@
 # QBerries · Supervisores Cosecha
 
-PWA para registro de cosecha de arándanos (Netlify + APK Android).
+PWA para registro de cosecha de arándanos. Se publica en **Netlify**. No hay APK.
 
 ## Estructura del proyecto
 
@@ -11,13 +11,9 @@ Supervisores/
 ├── data/ vendor/ assets/                  ← datos y librerías
 ├── backend/
 │   ├── netlify/functions/                 ← login, sync, trabajadores
-│   └── apps-script/Code.gs                ← Google Sheets
-├── mobile/
-│   ├── www/                               ← copia para APK (sync automático)
-│   └── android/                           ← proyecto Capacitor / Gradle
-├── dev/                                   ← servidor local y ABRIR-APP.bat
-├── scripts/                               ← ordenar JSON, sync www, setup Android
-└── docs/                                  ← guías
+│   └── apps-script/                       ← Google Sheets / Drive
+├── dev/                                   ← servidor local (npm start)
+└── scripts/                               ← utilidades
 ```
 
 ## Acceso (como app real)
@@ -47,19 +43,7 @@ Plantilla: `.env.example`
 
 ```bash
 npm start          # http://127.0.0.1:5500
-# o: npm run dev:ps
-# o: dev\ABRIR-APP.bat
 ```
-
-## APK Android
-
-```bash
-npm run build:web   # raíz → mobile/www
-npm run cap:sync    # sync + Capacitor
-npm run cap:apk     # genera APK debug
-```
-
-Primera vez (descarga herramientas): `scripts/setup-android.ps1`
 
 ## Instalar PWA con QR
 

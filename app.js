@@ -11,7 +11,7 @@
   const GUIAS_SENT_KEY = "qb-supervisores-guias-sent-v1";
   const GUIAS_FEED_DAY_CACHE_KEY = "qb-guias-feed-day-v1";
   const GUIAS_FEED_CACHE_TTL_MS = 15 * 60 * 1000;
-  const GUIAS_SENT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+  const GUIAS_SENT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
   const MAX_CLOUD_QUEUE_ATTEMPTS = 12;
   const HARVEST_FINISHED_LOTES_KEY = "qb-supervisores-harvest-finished-v1";
   const HARVEST_DRIVE_URL_KEY = "qb-supervisores-harvest-drive-url-v1";
@@ -40,7 +40,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v488";
+  const APP_VERSION = "v490";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -281,9 +281,16 @@
         message: parsed.message || "No se pudo guardar en Guías",
       };
     }
-    const sendId = guiasSendIdFromPayload(data);
+    const sendId =
+      guiasSendIdFromPayload(data) ||
+      String(parsed.data?.sendId || parsed.sendId || "").trim();
     if (sendId) markGuiasSendAcknowledged(sendId);
-    return { ok: true, parsed, status: res.status };
+    return {
+      ok: true,
+      parsed,
+      status: res.status,
+      duplicate: !!(parsed.duplicate || parsed.data?.duplicate),
+    };
   }
 
   /** GET rápido al Sheet de guías (por fecha y DNI opcional). */
@@ -1767,7 +1774,6 @@
       "/styles.css",
       "/app.js",
       "/icons.js",
-      "/native-bridge.js",
       "/data/supervisores-cosecha.json",
       "/data/lotes-licapa.json",
       "/data/grupos-licapa.json",
