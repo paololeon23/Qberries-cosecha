@@ -7,7 +7,7 @@
     "macroPartida": "COSTO DE COSECHA",
     "actividad": "SUPERVISOR DE COSECHA"
   },
-  "count": 81,
+  "count": 82,
   "updatedAt": "2026-09-30T19:52:00.000Z",
   "byDni": {
     "18851808": {
@@ -572,6 +572,13 @@
     },
     "12345678": {
       "nombre": "PRUEBA ALZA",
+      "cargo": "SUPERVISOR DE COSECHA",
+      "celular": "",
+      "supervisorGlobal": "",
+      "encargadoDni": ""
+    },
+    "74458773": {
+      "nombre": "PONCE JARA JAVIER ORLANDO",
       "cargo": "SUPERVISOR DE COSECHA",
       "celular": "",
       "supervisorGlobal": "",
