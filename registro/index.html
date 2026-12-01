@@ -30,14 +30,14 @@
       }
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="/styles.css?v=537" />
-  <script src="/vendor/sweetalert2.all.min.js?v=537" defer></script>
-  <script src="/vendor/jsQR.min.js?v=537" defer></script>
-  <script src="/vendor/scanner.js?v=537" defer></script>
-  <script src="/vendor/voice.js?v=537" defer></script>
-  <script src="/icons.js?v=537" defer></script>
-  <script src="/api-config.js?v=537" defer></script>
-  <script src="/app.js?v=537" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=538" />
+  <script src="/vendor/sweetalert2.all.min.js?v=538" defer></script>
+  <script src="/vendor/jsQR.min.js?v=538" defer></script>
+  <script src="/vendor/scanner.js?v=538" defer></script>
+  <script src="/vendor/voice.js?v=538" defer></script>
+  <script src="/icons.js?v=538" defer></script>
+  <script src="/api-config.js?v=538" defer></script>
+  <script src="/app.js?v=538" defer></script>
 </head>
 <body data-page="registro" class="app-booting">
   <div class="computer-block" id="computerBlock" role="alertdialog">
@@ -702,6 +702,9 @@
           <div class="worker-qr-frame">
             <video id="workerQrVideo" playsinline webkit-playsinline muted autoplay></video>
             <canvas id="workerQrCanvas" hidden></canvas>
+            <button type="button" class="worker-qr-activate" id="btnWorkerQrActivate" hidden>
+              Activar cámara
+            </button>
           </div>
           <p class="worker-qr-msg" id="workerQrMsg">Apunte al carnet · se agrega solo</p>
           <div class="worker-qr-qty" id="workerQrQtyBox" hidden>

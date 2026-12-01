@@ -2786,6 +2786,26 @@ body[data-page="scan"] .change-pass-screen {
   transform: translateZ(0);
   -webkit-transform: translateZ(0);
 }
+.worker-qr-activate {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: rgba(10, 18, 14, 0.72);
+  color: #fff;
+  font: inherit;
+  font-size: 1rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+}
+.worker-qr-activate[hidden] {
+  display: none !important;
+}
 .worker-qr-msg {
   margin: 10px 0 8px;
   min-height: 1.2em;

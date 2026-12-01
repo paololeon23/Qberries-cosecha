@@ -306,6 +306,67 @@
       }
     }
 
+    /**
+     * Usa un MediaStream ya abierto con getUserMedia (recomendado en móvil).
+     * Solo enciende BarcodeDetector + jsQR sobre el <video>.
+     */
+    async startWithStream(videoEl, stream, onCode, onBusy) {
+      if (!videoEl || !stream) throw new Error("sin_camara");
+      const gen = ++this.gen;
+
+      // Parar tick/anterior SIN tocar el stream nuevo
+      this.active = false;
+      this.paused = false;
+      this.busy = false;
+      this.pending = null;
+      this._tickRunning = false;
+      if (this.timer) {
+        clearTimeout(this.timer);
+        this.timer = null;
+      }
+      if (this.stream && this.stream !== stream) {
+        this.stream.getTracks().forEach((t) => {
+          try {
+            t.stop();
+          } catch {
+            /* ignore */
+          }
+        });
+      }
+
+      this.active = true;
+      this.videoEl = videoEl;
+      this.stream = stream;
+      this.bindHandlers(onCode, onBusy);
+      this._armDetector();
+      this._armTracks(stream);
+      stream.getVideoTracks().forEach((track) => {
+        track.onended = () => {
+          if (this.stream !== stream || !this.active) return;
+          this.active = false;
+          if (typeof this.onEnded === "function") this.onEnded();
+        };
+      });
+
+      if (videoEl.srcObject !== stream) {
+        videoEl.srcObject = stream;
+      }
+      try {
+        await this._play(videoEl);
+      } catch {
+        /* si ya hay frames, seguir */
+      }
+      if (gen !== this.gen || !this.active) return false;
+
+      if (!global.jsQR) this.ensureJsQr().catch(() => {});
+      if (!this.canvas) {
+        this.canvas = document.createElement("canvas");
+        this.ctx = this.canvas.getContext("2d", { willReadFrequently: true });
+      }
+      this._scheduleTick(gen);
+      return true;
+    }
+
     async start(videoEl, onCode, onBusy, opts = {}) {
       const gesture = !!opts.gesture;
       const showing = this.isLiveOn(videoEl) && videoEl.videoWidth > 0;
