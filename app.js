@@ -40,7 +40,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v524";
+  const APP_VERSION = "v525";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -2040,6 +2040,9 @@
     online: typeof navigator !== "undefined" ? navigator.onLine : true,
     /** Último total de pendientes (para avisar al pasar a 0). */
     lastPendingTotal: null,
+    /** Ya se detectó versión nueva en la nube (evita spam). */
+    versionUpdatePending: false,
+    versionReloadTimer: 0,
     camStream: /** @type {MediaStream|null} */ (null),
     camTimer: 0,
     workerQrStream: /** @type {MediaStream|null} */ (null),
@@ -12533,9 +12536,24 @@
     }
   }
 
-  function forceVersionReload() {
+  async function forceVersionReload() {
     try {
       sessionStorage.setItem(VERSION_CHECK_KEY, APP_VERSION);
+    } catch {
+      /* ignore */
+    }
+    try {
+      if ("caches" in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((key) => caches.delete(key)));
+      }
+    } catch {
+      /* ignore */
+    }
+    try {
+      const reg = await navigator.serviceWorker?.getRegistration?.();
+      reg?.waiting?.postMessage?.({ type: "SKIP_WAITING" });
+      reg?.active?.postMessage?.({ type: "SKIP_WAITING" });
     } catch {
       /* ignore */
     }
@@ -12552,35 +12570,93 @@
     location.replace(`${url}${sep}_v=${Date.now()}`);
   }
 
+  function ensureVersionModal() {
+    let modal = $("#versionModal");
+    if (modal) return modal;
+    modal = document.createElement("div");
+    modal.id = "versionModal";
+    modal.className = "version-modal";
+    modal.setAttribute("role", "alertdialog");
+    modal.setAttribute("aria-modal", "true");
+    modal.setAttribute("aria-labelledby", "versionModalTitle");
+    modal.hidden = true;
+    modal.innerHTML =
+      '<div class="version-modal-card">' +
+      '<img src="/assets/logo-qberries.png" alt="QBerries" />' +
+      '<h2 id="versionModalTitle">Nueva versión disponible</h2>' +
+      '<p id="versionModalCopy">Hay una actualización. Se cerrará la sesión para cargar la versión nueva.</p>' +
+      '<button type="button" class="btn btn-primary btn-block" id="btnVersionReload">Actualizar ahora</button>' +
+      "</div>";
+    document.body.appendChild(modal);
+    const btn = modal.querySelector("#btnVersionReload");
+    if (btn) btn.addEventListener("click", () => forceVersionReload());
+    return modal;
+  }
+
   function showVersionModal(remoteVersion) {
-    const modal = $("#versionModal");
-    if (!modal) {
-      forceVersionReload();
-      return;
-    }
+    if (state.versionUpdatePending) return;
+    state.versionUpdatePending = true;
+    const ver = String(remoteVersion || "nueva").trim() || "nueva";
+    ensureNotifyPermission().catch(() => {});
+    notifyUser(
+      "Q Berries · Actualización",
+      `Nueva versión ${ver}. Actualizando la app…`,
+      { tag: "qb-version-update" }
+    );
+    const modal = ensureVersionModal();
     const copy = $("#versionModalCopy");
     if (copy) {
       copy.textContent =
-        `Hay una actualización de Guías en campo (${remoteVersion || "nueva"}). ` +
-        "Se cerrará la sesión para cargar la versión nueva. La cola de guías pendientes se conserva.";
+        `Hay una actualización de Guías en campo (${ver}). ` +
+        "Se cerrará la sesión para cargar la versión nueva. La cola de guías pendientes se conserva. " +
+        "Actualizando en unos segundos…";
     }
     modal.hidden = false;
     document.body.classList.add("version-modal-open");
+    clearTimeout(state.versionReloadTimer);
+    // Actualiza sola rápido (sin esperar el botón)
+    state.versionReloadTimer = setTimeout(() => {
+      forceVersionReload();
+    }, 2800);
+  }
+
+  async function fetchRemoteVersion_(url) {
+    const res = await fetch(url, {
+      cache: "no-store",
+      redirect: "follow",
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) return "";
+    const data = await res.json().catch(() => ({}));
+    return String(data.version || data.appVersion || "").trim();
   }
 
   async function checkCloudVersion() {
     if (!navigator.onLine) return;
+    if (state.versionUpdatePending) return;
     try {
-      const res = await fetch(`/version.json?_=${Date.now()}`, {
-        cache: "no-store",
-      });
-      if (!res.ok) return;
-      const data = await res.json().catch(() => ({}));
-      const remote = String(data.version || data.appVersion || "").trim();
-      if (!remote || remote === APP_VERSION) return;
-      showVersionModal(remote);
+      navigator.serviceWorker
+        ?.getRegistration?.()
+        .then((reg) => reg?.update?.())
+        .catch(() => {});
     } catch {
-      /* ignore offline / parse */
+      /* ignore */
+    }
+    const urls = [`/version.json?_=${Date.now()}`];
+    // APK / local: version.json vive en Netlify
+    if (isNativeApp() || isLocalDev()) {
+      urls.unshift(`${CLOUD_ORIGIN}/version.json?_=${Date.now()}`);
+    }
+    for (const url of urls) {
+      try {
+        const remote = await fetchRemoteVersion_(url);
+        if (!remote) continue;
+        if (remote === APP_VERSION) return;
+        showVersionModal(remote);
+        return;
+      } catch {
+        /* try next */
+      }
     }
   }
 
@@ -13717,7 +13793,12 @@
       if (actionLoaderMsg) hideAppLoader();
       else hideAppLoader(true);
       setInterval(updateClock, 30000);
+      // Detectar versión Netlify rápido (avisar + actualizar)
       checkCloudVersion().catch(() => {});
+      setInterval(() => {
+        if (!navigator.onLine || document.hidden) return;
+        checkCloudVersion().catch(() => {});
+      }, 15000);
 
       // Datos en segundo plano (no bloquean UI)
       if (navigator.onLine) {

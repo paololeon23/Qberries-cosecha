@@ -1,4 +1,4 @@
-const CACHE = "qb-supervisores-v524";
+const CACHE = "qb-supervisores-v525";
 const CORE_ASSETS = [
   "/",
   "/index.html",
@@ -180,6 +180,23 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
 
   const url = new URL(req.url);
+
+  // version.json siempre de red (detección rápida de update Netlify)
+  if (url.pathname === "/version.json") {
+    event.respondWith(
+      fetch(req, { cache: "no-store" }).catch(() =>
+        caches.match("/version.json", { ignoreSearch: true }).then(
+          (c) =>
+            c ||
+            new Response(JSON.stringify({ version: "offline" }), {
+              status: 503,
+              headers: { "Content-Type": "application/json" },
+            })
+        )
+      )
+    );
+    return;
+  }
 
   if (isApi(url)) {
     event.respondWith(
