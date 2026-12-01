@@ -191,14 +191,20 @@ html.has-session .app-boot-msg {
 html.has-session body.app-booting .phone {
   visibility: visible;
 }
-/* Cambio Inicio / Registro / Vincular: sin overlay ni bloqueo. */
+/* Cambio Inicio / Registro / Vincular: sin overlay, sin fade, sin pestañeo. */
 body.app-tab-switch .phone,
 body.app-tab-switch .stage,
 body.app-tab-switch .app-topnav {
   opacity: 1 !important;
   visibility: visible !important;
+  transition: none !important;
+  animation: none !important;
 }
 body.app-tab-switch .phone {
+  pointer-events: none; /* evita doble toque mientras cambia */
+  background: #ffffff;
+}
+body.app-tab-switch .app-topnav {
   pointer-events: auto;
 }
 /* Durante navegación: bloquea toques sin blanquear la pantalla (evita pestañeo). */

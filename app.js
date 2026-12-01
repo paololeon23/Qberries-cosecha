@@ -40,7 +40,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v525";
+  const APP_VERSION = "v528";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -1378,19 +1378,122 @@
     const phone = $("#phone");
     if (!phone || !cached?.html) throw new Error("tab shell missing phone");
     cacheCurrentTabShell();
-    phone.innerHTML = cached.html;
-    document.body.dataset.page = cached.page;
-    document.title = cached.title;
+
+    // Resaltar pestaña al toque (antes del swap) — se siente instantáneo
+    const page = String(cached.page || "").trim();
+    if (page === "vinculo") markTabPressed("vincular");
+    else if (page === "registro") {
+      const tabQ = url.searchParams.get("tab");
+      markTabPressed(tabQ === "guias" ? "guias" : "registro");
+    }
+
+    // Swap en un solo frame (sin blanco intermedio)
+    const tpl = document.createElement("template");
+    tpl.innerHTML = cached.html;
+    phone.replaceChildren(...tpl.content.childNodes);
+    document.body.dataset.page = page;
+    document.title = cached.title || document.title;
     state._guidesWarmed = false;
     const href = url.pathname + url.search;
-    if (replace) history.replaceState({ qbTab: cached.page }, "", href);
-    else history.pushState({ qbTab: cached.page }, "", href);
+    if (replace) history.replaceState({ qbTab: page }, "", href);
+    else history.pushState({ qbTab: page }, "", href);
     bindPhoneHandlers();
-    activateTabPage(cached.page);
+    activateTabPage(page, { fromTabSwitch: true });
     window.scrollTo(0, 0);
   }
 
-  function activateTabPage(page) {
+  /** Activa pantalla de vínculo sin hideAllScreens (evita pestañeo). */
+  function softShowVinculoScreen(identity) {
+    stopCamera();
+    closeGuidesSheet();
+    [
+      "#lockScreen",
+      "#changePassScreen",
+      "#securityScreen",
+      "#harvestScreen",
+      "#sessionScreen",
+      "#appRoot",
+    ].forEach((sel) => {
+      const el = $(sel);
+      if (el) el.hidden = true;
+    });
+    const screen = $("#vinculoScreen");
+    if (screen) {
+      screen.hidden = false;
+      screen.classList.remove("is-thanks");
+    }
+    const thanks = $("#vinculoThanks");
+    if (thanks) thanks.hidden = true;
+    const form = $("#vinculoForm");
+    if (form) form.hidden = false;
+    const dni = String(identity?.dni || "").replace(/\D/g, "");
+    const nombre = String(
+      identityFullName(identity) || identity?.nombre || ""
+    )
+      .trim()
+      .toUpperCase();
+    if ($("#vinDni")) $("#vinDni").value = dni;
+    if ($("#vinNombre")) $("#vinNombre").value = nombre;
+    const hero = $("#vinHeroDni");
+    if (hero) hero.textContent = dni ? `DNI ${dni}` : "Complete su ficha";
+    const h1 = screen?.querySelector(".vinculo-user h1");
+    if (h1) {
+      h1.textContent = VINCULO_FORM_PAUSED ? "Control de guías" : "Vincular datos";
+    }
+    refreshTopnav();
+    updateNetworkUI();
+    // Feed en segundo plano (no bloquea ni parpadea la UI)
+    if (VINCULO_FORM_PAUSED) {
+      refreshVinGuiasFeed({ force: false }).catch(() => {});
+    }
+  }
+
+  /** Activa Registro sin reconstruir toda la lista (cambio de pestaña rápido). */
+  function softShowHarvestHome(identity, wantGuias) {
+    stopCamera();
+    [
+      "#lockScreen",
+      "#changePassScreen",
+      "#securityScreen",
+      "#vinculoScreen",
+      "#sessionScreen",
+      "#appRoot",
+    ].forEach((sel) => {
+      const el = $(sel);
+      if (el) el.hidden = true;
+    });
+    if (identity?.dni) {
+      state.identity = identity;
+      bindSessionToIdentity(identity.dni);
+    }
+    paintGreeting("#harvestSupervisor", identity);
+    const screen = $("#harvestScreen");
+    if (screen) screen.hidden = false;
+    applyGuidesPanel(!!wantGuias);
+    const domCount = $$("#harvestWorkers [data-worker-id]").length;
+    const stateCount = state.harvest?.workers?.length || 0;
+    // Solo re-pinta si el shell no trae la lista al día
+    if (domCount !== stateCount || !domCount && stateCount) {
+      renderHarvest();
+    } else {
+      try {
+        renderHarvestDayChecklist();
+      } catch {
+        /* ignore */
+      }
+    }
+    requestAnimationFrame(() => {
+      try {
+        warmGuidesPanel();
+      } catch {
+        /* ignore */
+      }
+    });
+    refreshTopnav();
+  }
+
+  function activateTabPage(page, opts = {}) {
+    const soft = !!opts.fromTabSwitch;
     closePicker();
     closeModal();
     closeSheets();
@@ -1401,21 +1504,45 @@
     refreshTopnav();
     if (!hasQrLogin()) return;
     const id = state.identity || getIdentity();
+    let wantGuias = false;
+    try {
+      wantGuias = new URLSearchParams(location.search).get("tab") === "guias";
+    } catch {
+      wantGuias = false;
+    }
     if (page === "registro") {
-      paintGreeting("#harvestSupervisor", id);
-      showHarvestHome(id);
-      // Por defecto Conteo; openRequestedTab abre Guías solo si ?tab=guias
-      let wantGuias = false;
-      try {
-        wantGuias = new URLSearchParams(location.search).get("tab") === "guias";
-      } catch {
-        wantGuias = false;
+      if (soft) {
+        softShowHarvestHome(id, wantGuias);
+      } else {
+        paintGreeting("#harvestSupervisor", id);
+        showHarvestHome(id);
+        if (!wantGuias) applyGuidesPanel(false);
+        loadCatalogs().catch(() => {});
       }
-      if (!wantGuias) applyGuidesPanel(false);
-      loadCatalogs().catch(() => {});
     } else if (page === "vinculo") {
-      closeGuidesSheet();
-      showVinculoScreen(id);
+      if (soft) softShowVinculoScreen(id);
+      else {
+        closeGuidesSheet();
+        showVinculoScreen(id);
+      }
+    }
+    // En soft ya aplicamos guias/conteo; openRequestedTab solo para excel/agregar
+    if (soft) {
+      let tab = "";
+      try {
+        tab = new URLSearchParams(location.search).get("tab") || "";
+      } catch {
+        tab = "";
+      }
+      if (tab === "excel" || tab === "agregar") openRequestedTab();
+      else if (tab === "guias") {
+        try {
+          history.replaceState(null, "", "/registro/index.html");
+        } catch {
+          /* ignore */
+        }
+      }
+      return;
     }
     openRequestedTab();
   }
@@ -12536,12 +12663,37 @@
     }
   }
 
+  /** Cierre de sesión + recarga limpia a Inicio de sesión (update Netlify). */
   async function forceVersionReload() {
+    clearTimeout(state.versionReloadTimer);
+    state.versionUpdatePending = true;
     try {
       sessionStorage.setItem(VERSION_CHECK_KEY, APP_VERSION);
     } catch {
       /* ignore */
     }
+    // Cerrar sesión completa (sin borrar colas pendientes)
+    try {
+      markLoggedOut();
+    } catch {
+      /* ignore */
+    }
+    try {
+      stopCamera?.();
+    } catch {
+      /* ignore */
+    }
+    clearAuthenticatedSession();
+    try {
+      clearSessionBootStorage?.();
+    } catch {
+      /* ignore */
+    }
+    setIdentity(null);
+    state.pendingIdentity = null;
+    state.pendingLoginPin = "";
+    state.pendingLoginToken = "";
+    state.identity = null;
     try {
       if ("caches" in window) {
         const keys = await caches.keys();
@@ -12554,20 +12706,13 @@
       const reg = await navigator.serviceWorker?.getRegistration?.();
       reg?.waiting?.postMessage?.({ type: "SKIP_WAITING" });
       reg?.active?.postMessage?.({ type: "SKIP_WAITING" });
+      // Forzar SW nuevo
+      await reg?.update?.();
     } catch {
       /* ignore */
     }
-    clearAuthenticatedSession();
-    setIdentity(null);
-    state.pendingIdentity = null;
-    state.pendingLoginPin = "";
-    state.pendingLoginToken = "";
-    const url = `${location.pathname}${location.search || ""}`.replace(
-      /([?&])_v=\d+/g,
-      ""
-    );
-    const sep = url.includes("?") ? "&" : "?";
-    location.replace(`${url}${sep}_v=${Date.now()}`);
+    // Siempre a pantalla de login (inicio de sesión correcto)
+    location.replace(`/index.html?updated=1&_v=${Date.now()}`);
   }
 
   function ensureVersionModal() {
@@ -12589,7 +12734,13 @@
       "</div>";
     document.body.appendChild(modal);
     const btn = modal.querySelector("#btnVersionReload");
-    if (btn) btn.addEventListener("click", () => forceVersionReload());
+    if (btn) {
+      btn.addEventListener("click", () => {
+        forceVersionReload().catch(() => {
+          location.replace(`/index.html?updated=1&_v=${Date.now()}`);
+        });
+      });
+    }
     return modal;
   }
 
@@ -12597,27 +12748,39 @@
     if (state.versionUpdatePending) return;
     state.versionUpdatePending = true;
     const ver = String(remoteVersion || "nueva").trim() || "nueva";
-    ensureNotifyPermission().catch(() => {});
-    notifyUser(
-      "Q Berries · Actualización",
-      `Nueva versión ${ver}. Actualizando la app…`,
-      { tag: "qb-version-update" }
-    );
     const modal = ensureVersionModal();
     const copy = $("#versionModalCopy");
     if (copy) {
       copy.textContent =
-        `Hay una actualización de Guías en campo (${ver}). ` +
-        "Se cerrará la sesión para cargar la versión nueva. La cola de guías pendientes se conserva. " +
-        "Actualizando en unos segundos…";
+        `Hay una actualización en Netlify (${ver}). ` +
+        "Se cerrará la sesión y se recargará la app. Luego inicie sesión de nuevo. " +
+        "Actualizando ahora…";
     }
     modal.hidden = false;
     document.body.classList.add("version-modal-open");
+    toast(`Nueva versión ${ver} · cerrando sesión…`);
+    ensureNotifyPermission()
+      .then(() => {
+        notifyUser(
+          "Q Berries · Actualización Netlify",
+          `Nueva versión ${ver}. Se cierra sesión y se recarga la app.`,
+          { tag: "qb-version-update", url: "/index.html" }
+        );
+      })
+      .catch(() => {
+        notifyUser(
+          "Q Berries · Actualización Netlify",
+          `Nueva versión ${ver}. Se cierra sesión y se recarga la app.`,
+          { tag: "qb-version-update", url: "/index.html" }
+        );
+      });
     clearTimeout(state.versionReloadTimer);
-    // Actualiza sola rápido (sin esperar el botón)
+    // Recarga sola (no depender del botón)
     state.versionReloadTimer = setTimeout(() => {
-      forceVersionReload();
-    }, 2800);
+      forceVersionReload().catch(() => {
+        location.replace(`/index.html?updated=1&_v=${Date.now()}`);
+      });
+    }, 2000);
   }
 
   async function fetchRemoteVersion_(url) {
@@ -12642,15 +12805,16 @@
     } catch {
       /* ignore */
     }
-    const urls = [`/version.json?_=${Date.now()}`];
-    // APK / local: version.json vive en Netlify
-    if (isNativeApp() || isLocalDev()) {
-      urls.unshift(`${CLOUD_ORIGIN}/version.json?_=${Date.now()}`);
-    }
+    // Siempre consultar Netlify (CLOUD_ORIGIN) + local
+    const stamp = Date.now();
+    const urls = [
+      `${CLOUD_ORIGIN}/version.json?_=${stamp}`,
+      `/version.json?_=${stamp}`,
+    ];
     for (const url of urls) {
       try {
         const remote = await fetchRemoteVersion_(url);
-        if (!remote) continue;
+        if (!remote || remote === "offline") continue;
         if (remote === APP_VERSION) return;
         showVersionModal(remote);
         return;
@@ -13798,7 +13962,28 @@
       setInterval(() => {
         if (!navigator.onLine || document.hidden) return;
         checkCloudVersion().catch(() => {});
-      }, 15000);
+      }, 10000);
+      // Tras update Netlify: confirmar que quedó en inicio de sesión
+      try {
+        const u = new URL(location.href);
+        if (u.searchParams.get("updated") === "1") {
+          toast("App actualizada · inicie sesión");
+          notifyUser(
+            "Q Berries · Listo",
+            "App actualizada. Inicie sesión con DNI y contraseña.",
+            { tag: "qb-version-ready", url: "/index.html" }
+          );
+          u.searchParams.delete("updated");
+          u.searchParams.delete("_v");
+          history.replaceState(
+            null,
+            "",
+            `${u.pathname}${u.search || ""}${u.hash || ""}`
+          );
+        }
+      } catch {
+        /* ignore */
+      }
 
       // Datos en segundo plano (no bloquean UI)
       if (navigator.onLine) {

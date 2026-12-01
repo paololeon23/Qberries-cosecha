@@ -48,9 +48,9 @@
           <p class="auth-card-step" id="changePassCopy">Por seguridad cree una contraseña personal</p>
           <form class="auth-form" id="changePassForm" autocomplete="off">
             <label class="auth-label" for="changePassNew">Nueva contraseña</label>
-            <input id="changePassNew" class="auth-input" type="password" name="new-password" placeholder="Mínimo 6 caracteres" autocomplete="new-password" inputmode="numeric" maxlength="20" />
+            <input id="changePassNew" class="auth-input" type="password" name="new-password" placeholder="Letras o números · mín. 6" autocomplete="new-password" inputmode="text" maxlength="32" />
             <label class="auth-label" for="changePassConfirm">Confirmar contraseña</label>
-            <input id="changePassConfirm" class="auth-input" type="password" name="confirm-password" placeholder="Repita la contraseña" autocomplete="new-password" inputmode="numeric" maxlength="20" />
+            <input id="changePassConfirm" class="auth-input" type="password" name="confirm-password" placeholder="Repita la contraseña" autocomplete="new-password" inputmode="text" maxlength="32" />
             <button type="submit" class="btn btn-auth btn-block" id="btnChangePass">Guardar e ingresar</button>
           </form>
           <div class="auth-wait" id="changePassWait" aria-live="polite">
@@ -66,8 +66,8 @@
         <div class="version-modal-card">
           <img src="/assets/logo-qberries.png" alt="QBerries" />
           <h2 id="versionModalTitle">Nueva versión disponible</h2>
-          <p id="versionModalCopy">Hay una actualización de Guías en campo. Se cerrará la sesión para cargar la versión nueva.</p>
-          <button type="button" class="btn btn-primary btn-block" id="btnVersionReload">Actualizar ahora</button>
+          <p id="versionModalCopy">Hay una actualización en Netlify. Se cerrará la sesión y se recargará la app para iniciar sesión de nuevo.</p>
+          <button type="button" class="btn btn-primary btn-block" id="btnVersionReload">Actualizar y cerrar sesión</button>
         </div>
       </div>
 
@@ -82,7 +82,7 @@
             <label class="auth-label" for="loginDni">Usuario (DNI)</label>
             <input id="loginDni" class="auth-input" type="text" name="dni" inputmode="numeric" pattern="[0-9]*" maxlength="8" placeholder="Ej. 70839380" autocomplete="username" />
             <label class="auth-label" for="loginPass">Contraseña</label>
-            <input id="loginPass" class="auth-input" type="password" name="password" placeholder="Contraseña" autocomplete="current-password" inputmode="numeric" maxlength="20" />
+            <input id="loginPass" class="auth-input" type="password" name="password" placeholder="Letras o números" autocomplete="current-password" inputmode="text" maxlength="32" />
             <button type="submit" class="btn btn-auth btn-block" id="btnLogin">Iniciar sesión</button>
             <p class="pin-msg" id="pinMsg"></p>
             <p class="pin-msg" id="secMsg" hidden></p>
