@@ -2,22 +2,23 @@
  * Voz del bot (campo) · Web Speech API local (sin internet)
  * - speechSynthesis + SpeechSynthesisUtterance
  * - Cola de frases (no se pisan)
- * - resume() keepAlive cada 5s (Android/Chrome)
- * - unlockVoice al toque (iPhone)
+ * - Android: resume() keepAlive cada 5s (Chrome pausa al bloquear)
+ * - iPhone: unlock al toque + NO resume/cancel agresivo (rompe Safari)
  * - Preferencia voz es localService
- * - Watchdog si una frase se traba
- * - Pausa ~280 ms entre frases (Android)
+ * - Watchdog / reintento si no arranca
+ * - Pausa entre frases
  */
 (function (global) {
   "use strict";
 
   const PREF_KEY = "qb_voice_pref_v1";
-  const SPEAK_GAP_MS = 280;
+  const SPEAK_GAP_ANDROID_MS = 280;
+  const SPEAK_GAP_IOS_MS = 160;
   const REPEAT_COOLDOWN_MS = 6500;
   const KEEPALIVE_MS = 5000;
-  const WATCHDOG_MIN_MS = 3500;
-  const WATCHDOG_PER_CHAR_MS = 85;
-  const WATCHDOG_MAX_MS = 14000;
+  const WATCHDOG_MIN_MS = 4000;
+  const WATCHDOG_PER_CHAR_MS = 90;
+  const WATCHDOG_MAX_MS = 16000;
 
   let lastSpoken = "";
   let lastSpokenAt = 0;
@@ -29,6 +30,9 @@
   let speakSeq = 0;
   let keepAliveTimer = 0;
   let touchBound = false;
+  /** Mantener ref viva (Safari a veces no dispara onend si se GC). */
+  let currentUtterance = null;
+  let unlockUtterance = null;
 
   /** @type {{ text: string, opts: object, resolve: function }[]} */
   const queue = [];
@@ -82,7 +86,7 @@
     }
   }
 
-  function waitVoices(ms = 2500) {
+  function waitVoices(ms = 2800) {
     const synth = global.speechSynthesis;
     if (!synth) return Promise.resolve([]);
     const have = synth.getVoices();
@@ -105,7 +109,8 @@
       } catch {
         /* ignore */
       }
-      setTimeout(finish, ms);
+      // iOS carga voces tarde
+      setTimeout(finish, isIOS_() ? ms : 1800);
     });
   }
 
@@ -119,24 +124,32 @@
     const lang = String(v.lang || "").toLowerCase();
     let s = 0;
     if (lang.startsWith("es")) s += 40;
-    if (lang.includes("pe") || lang.includes("mx") || lang.includes("us") || lang.includes("es-es") || lang.includes("419")) {
-      s += 12;
+    if (
+      lang.includes("pe") ||
+      lang.includes("mx") ||
+      lang.includes("us") ||
+      lang.includes("es-es") ||
+      lang.includes("419")
+    ) {
+      s += 14;
     }
-    // Preferir voz local del celular (no nube)
     try {
-      if (v.localService === true) s += 35;
-      if (v.localService === false) s -= 25;
+      if (v.localService === true) s += 40;
+      if (v.localService === false) s -= 30;
     } catch {
       /* ignore */
     }
+    // Voces típicas iPhone / Google
     if (
-      /female|mujer|woman|femenin|paulina|sabina|monica|mónica|lucia|lucía|carmen|elena|soledad|francisca|isabela|maria|maría|dalia|salma|esperanza|google español|español/.test(
+      /paulina|monica|mónica|sabina|lucia|lucía|carmen|elena|soledad|maria|maría|isabela|dalia|salma|esperanza|español|spanish|mexico|méxico|femenin|female|mujer|woman/.test(
         name
       )
     ) {
-      s += 50;
+      s += 55;
     }
-    if (/male|hombre|man|jorge|carlos|diego|pablo|juan|miguel/.test(name)) s -= 30;
+    if (/male|hombre|man|jorge|carlos|diego|pablo|juan|miguel|juan/.test(name)) {
+      s -= 30;
+    }
     if (preferredVoiceURI && v.voiceURI === preferredVoiceURI) s += 100;
     if (preferredVoiceName && name === preferredVoiceName.toLowerCase()) s += 80;
     return s;
@@ -156,7 +169,16 @@
     return best;
   }
 
+  function iosLang_() {
+    // iOS suele tener es-MX / es-ES; es-PE a veces no
+    return preferredLang && /^es/i.test(preferredLang)
+      ? preferredLang
+      : "es-MX";
+  }
+
   function resumeSynth_() {
+    // En iPhone resume()/pause() puede dejar la voz muerta → no usar
+    if (isIOS_()) return;
     const synth = global.speechSynthesis;
     if (!synth) return;
     try {
@@ -168,20 +190,15 @@
 
   function startKeepAlive_() {
     if (keepAliveTimer) return;
+    // Solo Android/Chrome: iOS no necesita (y resume lo rompe)
+    if (isIOS_()) return;
     keepAliveTimer = global.setInterval(() => {
       const synth = global.speechSynthesis;
       if (!synth) return;
-      // Chrome/Android: al bloquear pantalla pausa la cola
       if (synth.speaking || synth.pending || pumping || queue.length) {
         resumeSynth_();
       }
     }, KEEPALIVE_MS);
-  }
-
-  function stopKeepAlive_() {
-    if (!keepAliveTimer) return;
-    clearInterval(keepAliveTimer);
-    keepAliveTimer = 0;
   }
 
   function bindTouchUnlock_() {
@@ -194,31 +211,42 @@
     document.addEventListener(
       "visibilitychange",
       () => {
-        if (!document.hidden) resumeSynth_();
+        if (document.hidden) return;
+        if (!isIOS_()) resumeSynth_();
+        // iOS: al volver, re-desbloquear si hace falta (siguiente toque)
+        if (isIOS_() && unlocked) {
+          /* sesión de voz suele seguir; no cancelar */
+        }
       },
       { passive: true }
     );
   }
 
+  /**
+   * iPhone: el primer speak DEBE ir en el toque del usuario.
+   * No cancelar esa utterance (si se cancela, Safari bloquea lo demás).
+   */
   function unlockVoice() {
     const synth = global.speechSynthesis;
     if (!synth) return;
     bindTouchUnlock_();
     startKeepAlive_();
-    resumeSynth_();
+    if (!isIOS_()) resumeSynth_();
     ensureVoices();
+
     if (unlocked) return;
     unlocked = true;
     try {
-      // Despertar motor en el mismo gesto del usuario (iPhone)
       const u = new SpeechSynthesisUtterance(isIOS_() ? " " : ".");
-      u.volume = 0.01;
-      u.rate = 2;
+      unlockUtterance = u;
+      u.volume = 0;
+      u.rate = isIOS_() ? 1 : 2;
       u.pitch = 1;
-      u.lang = preferredLang || "es-PE";
+      u.lang = isIOS_() ? iosLang_() : preferredLang || "es-PE";
+      // No asignar voice en unlock iOS (más fiable)
       synth.speak(u);
     } catch {
-      /* ignore */
+      unlocked = false;
     }
   }
 
@@ -229,7 +257,6 @@
       .slice(0, 220);
   }
 
-  /** Quita DNI, códigos y basura antes de decir un nombre. */
   function prepareSpeakName(raw) {
     let s = String(raw || "")
       .normalize("NFD")
@@ -248,75 +275,153 @@
     const n = String(text || "").length;
     return Math.min(
       WATCHDOG_MAX_MS,
-      Math.max(WATCHDOG_MIN_MS, 1200 + n * WATCHDOG_PER_CHAR_MS)
+      Math.max(WATCHDOG_MIN_MS, 1400 + n * WATCHDOG_PER_CHAR_MS)
     );
   }
 
   function gapMs_() {
-    // Android: pausa para que no deletree letra por letra
-    if (isAndroid_()) return SPEAK_GAP_MS;
-    return isIOS_() ? 120 : 160;
+    if (isAndroid_()) return SPEAK_GAP_ANDROID_MS;
+    if (isIOS_()) return SPEAK_GAP_IOS_MS;
+    return 160;
   }
 
-  function speakUtterance_(text, opts) {
+  function wait_(ms) {
+    return new Promise((r) => setTimeout(r, ms));
+  }
+
+  /** Esperar a que termine el unlock silencioso (iOS). */
+  async function waitUnlockClear_() {
+    if (!isIOS_()) return;
     const synth = global.speechSynthesis;
-    const msg = cleanSpeakText(text);
-    if (!synth || !msg) return Promise.resolve(false);
+    if (!synth) return;
+    for (let i = 0; i < 12; i++) {
+      if (!synth.speaking && !synth.pending) return;
+      await wait_(40);
+    }
+  }
 
-    unlockVoice();
-    resumeSynth_();
-    const mySeq = speakSeq;
-
-    return ensureVoices().then((voices) => {
-      if (mySeq !== speakSeq) return false;
-      return new Promise((resolve) => {
-        const u = new SpeechSynthesisUtterance(msg);
-        const voice = pickVoice(voices);
-        if (voice) {
-          u.voice = voice;
-          u.lang = voice.lang || preferredLang || "es-PE";
-        } else {
-          u.lang = preferredLang || "es-PE";
-        }
-        u.rate = typeof opts.rate === "number" ? opts.rate : 1.02;
-        u.pitch = typeof opts.pitch === "number" ? opts.pitch : 1.05;
-        u.volume = 1;
-
-        let settled = false;
-        const done = (ok) => {
-          if (settled) return;
-          settled = true;
-          try {
-            clearTimeout(watch);
-          } catch {
-            /* ignore */
-          }
-          resolve(!!ok);
-        };
-
-        u.onend = () => done(true);
-        u.onerror = () => done(false);
-        u.onboundary = () => resumeSynth_();
-
-        // Watchdog: si se traba, corta y pasa a la siguiente
-        const watch = setTimeout(() => {
-          try {
-            if (synth.speaking || synth.pending) synth.cancel();
-          } catch {
-            /* ignore */
-          }
-          done(false);
-        }, watchdogMs_(msg));
-
+  function applyVoice_(u, voices) {
+    const voice = pickVoice(voices);
+    if (isIOS_()) {
+      // iOS: lang primero; voice solo si es española (a veces voice rara = silencio)
+      u.lang = (voice && /^es/i.test(voice.lang || "")) ? voice.lang : iosLang_();
+      if (voice && /^es/i.test(String(voice.lang || "")) && voice.localService !== false) {
         try {
-          synth.speak(u);
-          setTimeout(resumeSynth_, 30);
-          setTimeout(resumeSynth_, 120);
+          u.voice = voice;
+        } catch {
+          /* solo lang */
+        }
+      }
+      return;
+    }
+    if (voice) {
+      u.voice = voice;
+      u.lang = voice.lang || preferredLang || "es-PE";
+    } else {
+      u.lang = preferredLang || "es-PE";
+    }
+  }
+
+  function speakOnce_(synth, msg, opts, voices) {
+    return new Promise((resolve) => {
+      const u = new SpeechSynthesisUtterance(msg);
+      currentUtterance = u;
+      applyVoice_(u, voices);
+      u.rate = typeof opts.rate === "number" ? opts.rate : isIOS_() ? 1 : 1.02;
+      u.pitch = typeof opts.pitch === "number" ? opts.pitch : 1.05;
+      u.volume = 1;
+
+      let settled = false;
+      let started = false;
+      const done = (ok) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(watch);
+        clearTimeout(startWatch);
+        if (currentUtterance === u) currentUtterance = null;
+        resolve(!!ok);
+      };
+
+      u.onstart = () => {
+        started = true;
+      };
+      u.onend = () => done(true);
+      u.onerror = () => done(started); // interrupted tras start ≈ ok parcial
+      if (!isIOS_()) {
+        u.onboundary = () => resumeSynth_();
+      }
+
+      const watch = setTimeout(() => {
+        try {
+          if (synth.speaking || synth.pending) synth.cancel();
+        } catch {
+          /* ignore */
+        }
+        done(false);
+      }, watchdogMs_(msg));
+
+      // iOS a veces no dispara onstart/onend: si nunca “speaking”, reintentar
+      const startWatch = setTimeout(() => {
+        if (settled || started) return;
+        try {
+          if (!synth.speaking) {
+            try {
+              synth.cancel();
+            } catch {
+              /* ignore */
+            }
+            done(false);
+          }
         } catch {
           done(false);
         }
-      });
+      }, isIOS_() ? 900 : 1600);
+
+      try {
+        if (!isIOS_()) resumeSynth_();
+        synth.speak(u);
+        if (!isIOS_()) {
+          setTimeout(resumeSynth_, 40);
+          setTimeout(resumeSynth_, 140);
+        }
+      } catch {
+        done(false);
+      }
     });
+  }
+
+  async function speakUtterance_(text, opts) {
+    const synth = global.speechSynthesis;
+    const msg = cleanSpeakText(text);
+    if (!synth || !msg) return false;
+
+    unlockVoice();
+    if (!isIOS_()) resumeSynth_();
+    const mySeq = speakSeq;
+
+    // iOS: no pisar el unlock del toque
+    await waitUnlockClear_();
+    if (mySeq !== speakSeq) return false;
+
+    // iOS Safari: pequeño delay mejora onend
+    if (isIOS_()) await wait_(SPEAK_GAP_IOS_MS);
+
+    const voices = await ensureVoices();
+    if (mySeq !== speakSeq) return false;
+
+    let ok = await speakOnce_(synth, msg, opts, voices);
+    // Un reintento si iOS falló en silencio
+    if (!ok && isIOS_() && mySeq === speakSeq) {
+      await wait_(180);
+      try {
+        synth.cancel();
+      } catch {
+        /* ignore */
+      }
+      await wait_(120);
+      ok = await speakOnce_(synth, msg, opts, voices);
+    }
+    return ok;
   }
 
   async function pumpQueue_() {
@@ -325,7 +430,6 @@
     startKeepAlive_();
     try {
       while (queue.length) {
-        if (speakSeq < 0) break; // stopped
         const item = queue.shift();
         if (!item) continue;
         const { text, opts, resolve } = item;
@@ -348,21 +452,16 @@
           ok = false;
         }
         resolve(ok);
-        // Pausa entre frases (sobre todo Android)
         if (queue.length) {
-          await new Promise((r) => setTimeout(r, gapMs_()));
-          resumeSynth_();
+          await wait_(gapMs_());
+          if (!isIOS_()) resumeSynth_();
         }
       }
     } finally {
       pumping = false;
-      if (!queue.length && !global.speechSynthesis?.speaking) {
-        // keepAlive sigue por si Chrome pausa más tarde
-      }
     }
   }
 
-  /** Encola frase · no se pisan (salen una tras otra). */
   function speak(text, opts = {}) {
     const msg = cleanSpeakText(text);
     if (!msg) return Promise.resolve(false);
@@ -373,7 +472,6 @@
     });
   }
 
-  /** Habla ya (salta cola solo si force y vacía). Preferir speak(). */
   function speakNow(text, opts = {}) {
     return speak(text, opts);
   }
@@ -405,6 +503,7 @@
     } catch {
       /* ignore */
     }
+    currentUtterance = null;
   }
 
   function listVoices() {
@@ -419,7 +518,6 @@
     savePref();
   }
 
-  // Arranque: escuchar toques y keepAlive
   bindTouchUnlock_();
   startKeepAlive_();
   ensureVoices();
