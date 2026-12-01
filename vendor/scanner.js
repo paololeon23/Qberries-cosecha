@@ -85,27 +85,6 @@
       if (!global.jsQR) throw new Error("jsqr");
     }
 
-    async _pickBackCameraId() {
-      try {
-        const md = navigator.mediaDevices;
-        if (!md?.enumerateDevices) return "";
-        const list = await md.enumerateDevices();
-        const videos = (list || []).filter((d) => d.kind === "videoinput");
-        if (!videos.length) return "";
-        const labeled = videos.filter((d) => String(d.label || "").trim());
-        const pool = labeled.length ? labeled : videos;
-        const back = pool.find((d) =>
-          /back|rear|trasera|environment|world|posterior/i.test(
-            String(d.label || "")
-          )
-        );
-        // Solo usar deviceId si hay etiqueta de trasera (si no, no adivinar)
-        return String(back?.deviceId || "");
-      } catch {
-        return "";
-      }
-    }
-
     _isDenied(err) {
       const name = String(err?.name || "");
       return (
@@ -115,89 +94,102 @@
       );
     }
 
-    async _ensureRearStream(stream) {
-      const md = navigator.mediaDevices;
-      if (!md?.getUserMedia || !stream) return stream;
-      const track = stream.getVideoTracks()[0];
-      if (!track) return stream;
-
-      let settings = {};
+    _isIOS() {
       try {
-        settings = track.getSettings?.() || {};
+        const ua = String(navigator.userAgent || "");
+        if (/iPad|iPhone|iPod/i.test(ua)) return true;
+        return (
+          navigator.platform === "MacIntel" &&
+          Number(navigator.maxTouchPoints || 0) > 1
+        );
       } catch {
-        settings = {};
-      }
-      if (settings.facingMode === "environment") return stream;
-
-      try {
-        await track.applyConstraints({ facingMode: { ideal: "environment" } });
-        const after = track.getSettings?.() || {};
-        if (after.facingMode === "environment") return stream;
-      } catch {
-        /* ignore */
-      }
-
-      const backId = await this._pickBackCameraId();
-      if (!backId || backId === settings.deviceId) return stream;
-
-      try {
-        const rear = await md.getUserMedia({
-          audio: false,
-          video: { deviceId: { exact: backId } },
-        });
-        stream.getTracks().forEach((t) => {
-          try {
-            t.stop();
-          } catch {
-            /* ignore */
-          }
-        });
-        return rear;
-      } catch {
-        return stream;
+        return false;
       }
     }
 
-    async _openCamera() {
+    _armTracks(stream) {
+      if (!stream) return;
+      stream.getVideoTracks().forEach((track) => {
+        try {
+          track.enabled = true;
+        } catch {
+          /* ignore */
+        }
+      });
+    }
+
+    async _openCamera(opts = {}) {
       const md = navigator.mediaDevices;
       if (!md?.getUserMedia) throw new Error("sin_camara");
 
-      // Sin await previos: el primer getUserMedia debe arrancar ya.
-      // Orden: suave → abierto → exacto (exact suele fallar en varios Android).
-      const attempts = [
-        { audio: false, video: { facingMode: { ideal: "environment" } } },
-        { audio: false, video: { facingMode: "environment" } },
-        {
-          audio: false,
-          video: {
-            facingMode: { ideal: "environment" },
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-          },
-        },
-        { audio: false, video: true },
-        { audio: false, video: { facingMode: { exact: "environment" } } },
-        { audio: false, video: { width: { ideal: 640 }, height: { ideal: 480 } } },
-      ];
+      // NO usar deviceId en iPhone: a veces abre cámara IR/depth = pantalla negra.
+      // Primer getUserMedia sin awaits previos (gesto del toque).
+      const simple = !!opts.simple;
+      const attempts = simple
+        ? [
+            { audio: false, video: true },
+            { audio: false, video: { facingMode: { ideal: "environment" } } },
+            { audio: false, video: { facingMode: "environment" } },
+          ]
+        : [
+            { audio: false, video: { facingMode: { ideal: "environment" } } },
+            { audio: false, video: { facingMode: "environment" } },
+            { audio: false, video: true },
+            {
+              audio: false,
+              video: {
+                facingMode: { ideal: "environment" },
+                width: { ideal: 1280 },
+                height: { ideal: 720 },
+              },
+            },
+          ];
 
       let lastErr = null;
-      let stream = null;
       for (let i = 0; i < attempts.length; i++) {
         try {
-          stream = await md.getUserMedia(attempts[i]);
-          break;
+          const stream = await md.getUserMedia(attempts[i]);
+          this._armTracks(stream);
+          return stream;
         } catch (err) {
           lastErr = err;
           if (this._isDenied(err)) throw err;
         }
       }
-      if (!stream) throw lastErr || new Error("sin_camara");
+      throw lastErr || new Error("sin_camara");
+    }
 
-      try {
-        return await this._ensureRearStream(stream);
-      } catch {
-        return stream;
-      }
+    async _waitForFrames(videoEl, ms = 2200) {
+      if (!videoEl) return false;
+      if (videoEl.videoWidth > 1 && videoEl.readyState >= 2) return true;
+      return new Promise((resolve) => {
+        let done = false;
+        const finish = (ok) => {
+          if (done) return;
+          done = true;
+          try {
+            videoEl.removeEventListener("loadedmetadata", onReady);
+            videoEl.removeEventListener("loadeddata", onReady);
+            videoEl.removeEventListener("playing", onReady);
+            videoEl.removeEventListener("canplay", onReady);
+          } catch {
+            /* ignore */
+          }
+          clearTimeout(timer);
+          resolve(!!ok);
+        };
+        const onReady = () => {
+          if (videoEl.videoWidth > 1 || videoEl.readyState >= 2) finish(true);
+        };
+        videoEl.addEventListener("loadedmetadata", onReady);
+        videoEl.addEventListener("loadeddata", onReady);
+        videoEl.addEventListener("playing", onReady);
+        videoEl.addEventListener("canplay", onReady);
+        const timer = setTimeout(() => {
+          finish(videoEl.videoWidth > 1 || videoEl.readyState >= 2);
+        }, ms);
+        onReady();
+      });
     }
 
     _armDetector() {
@@ -219,24 +211,31 @@
     async _play(videoEl) {
       if (!videoEl) throw new Error("sin_camara");
       videoEl.muted = true;
+      videoEl.defaultMuted = true;
       videoEl.playsInline = true;
       videoEl.setAttribute("muted", "");
       videoEl.setAttribute("playsinline", "true");
       videoEl.setAttribute("webkit-playsinline", "true");
+      videoEl.setAttribute("autoplay", "");
       videoEl.autoplay = true;
+      try {
+        videoEl.controls = false;
+      } catch {
+        /* ignore */
+      }
 
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < 5; i++) {
         try {
-          await videoEl.play();
+          const p = videoEl.play();
+          if (p && typeof p.then === "function") await p;
           return;
         } catch {
           await new Promise((resolve) => {
             if (i === 0) global.requestAnimationFrame(resolve);
-            else setTimeout(resolve, 80 * (i + 1));
+            else setTimeout(resolve, 60 * (i + 1));
           });
         }
       }
-      // Si el stream ya pinta frames, seguir aunque play() se queje
       if (videoEl.readyState >= 2 || videoEl.videoWidth > 0) return;
       throw new Error("sin_camara");
     }
@@ -325,16 +324,44 @@
 
       // Cortar previo sin await; luego getUserMedia YA (mismo gesto del toque)
       if (gesture) this._cutStream();
-      const camPromise = this._openCamera();
+      const simple = !!opts.simple;
+      const camPromise = this._openCamera({ simple });
       const gen = ++this.gen;
-      const run = this._begin(gen, videoEl, onCode, onBusy, camPromise);
+      const run = this._begin(gen, videoEl, onCode, onBusy, camPromise, {
+        simple,
+      });
       this._opening = run.finally(() => {
         if (this._opening === run) this._opening = null;
       });
       return this._opening;
     }
 
-    async _begin(gen, videoEl, onCode, onBusy, camPromise) {
+    async _attachStream(videoEl, stream) {
+      this._armTracks(stream);
+      stream.getVideoTracks().forEach((track) => {
+        track.onended = () => {
+          if (this.stream !== stream || !this.active) return;
+          this.active = false;
+          if (typeof this.onEnded === "function") this.onEnded();
+        };
+      });
+      try {
+        videoEl.pause();
+      } catch {
+        /* ignore */
+      }
+      videoEl.srcObject = stream;
+      // iOS a veces necesita reasignar en el siguiente frame
+      if (this._isIOS()) {
+        await new Promise((r) => global.requestAnimationFrame(r));
+        if (videoEl.srcObject !== stream) videoEl.srcObject = stream;
+      }
+      await this._play(videoEl);
+      const ok = await this._waitForFrames(videoEl, this._isIOS() ? 2500 : 1600);
+      return ok;
+    }
+
+    async _begin(gen, videoEl, onCode, onBusy, camPromise, opts = {}) {
       try {
         await this.stop(true);
         if (gen !== this.gen) {
@@ -349,25 +376,45 @@
         this.bindHandlers(onCode, onBusy);
         this._armDetector();
 
-        const stream = await camPromise;
+        let stream = await camPromise;
         if (gen !== this.gen || !this.active) {
           stream.getTracks().forEach((t) => t.stop());
           return false;
         }
         this.videoEl = videoEl;
         this.stream = stream;
-        stream.getVideoTracks().forEach((track) => {
-          track.onended = () => {
-            if (this.stream !== stream || !this.active) return;
-            this.active = false;
-            if (typeof this.onEnded === "function") this.onEnded();
-          };
-        });
-        videoEl.srcObject = stream;
+
+        let painted = false;
         try {
-          await this._play(videoEl);
+          painted = await this._attachStream(videoEl, stream);
         } catch {
-          stream.getTracks().forEach((t) => t.stop());
+          painted = false;
+        }
+
+        // Pantalla negra (iPhone): reabrir con video:true ya con permiso
+        if (!painted && gen === this.gen && this.active && !opts.simple) {
+          try {
+            stream.getTracks().forEach((t) => t.stop());
+          } catch {
+            /* ignore */
+          }
+          this.stream = null;
+          videoEl.srcObject = null;
+          stream = await this._openCamera({ simple: true });
+          if (gen !== this.gen || !this.active) {
+            stream.getTracks().forEach((t) => t.stop());
+            return false;
+          }
+          this.stream = stream;
+          painted = await this._attachStream(videoEl, stream);
+        }
+
+        if (!painted) {
+          try {
+            stream.getTracks().forEach((t) => t.stop());
+          } catch {
+            /* ignore */
+          }
           if (this.stream === stream) this.stream = null;
           throw new Error("sin_camara");
         }

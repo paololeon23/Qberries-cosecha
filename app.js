@@ -41,7 +41,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v536";
+  const APP_VERSION = "v537";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -5296,10 +5296,11 @@
       throw new Error("https_requerido");
     }
 
-    // Sin await previos: el primer getUserMedia debe ir en el mismo gesto del toque
+    // Sin deviceId (en iPhone abre IR/depth = negro). Sin awaits previos al 1er getUserMedia.
     const attempts = [
       { audio: false, video: { facingMode: { ideal: "environment" } } },
       { audio: false, video: { facingMode: "environment" } },
+      { audio: false, video: true },
       {
         audio: false,
         video: {
@@ -5308,17 +5309,20 @@
           height: { ideal: 720 },
         },
       },
-      { audio: false, video: true },
-      { audio: false, video: { facingMode: { exact: "environment" } } },
-      { audio: false, video: { width: { ideal: 640 }, height: { ideal: 480 } } },
     ];
 
     let lastErr = null;
-    let stream = null;
     for (const constr of attempts) {
       try {
-        stream = await md.getUserMedia(constr);
-        break;
+        const stream = await md.getUserMedia(constr);
+        stream.getVideoTracks().forEach((t) => {
+          try {
+            t.enabled = true;
+          } catch {
+            /* ignore */
+          }
+        });
+        return stream;
       } catch (err) {
         lastErr = err;
         const name = err?.name || "";
@@ -5331,49 +5335,52 @@
         }
       }
     }
-    if (!stream) throw lastErr || new Error("sin_camara");
-
-    // Tras permiso: si quedó frontal, intentar trasera
-    try {
-      const track = stream.getVideoTracks()[0];
-      const settings = track?.getSettings?.() || {};
-      if (settings.facingMode === "environment") return stream;
-      try {
-        await track?.applyConstraints?.({
-          facingMode: { ideal: "environment" },
-        });
-        if (track?.getSettings?.()?.facingMode === "environment") return stream;
-      } catch {
-        /* ignore */
-      }
-      const list = await md.enumerateDevices();
-      const videos = (list || []).filter((d) => d.kind === "videoinput");
-      const back = videos.find((d) =>
-        /back|rear|trasera|environment|world|posterior/i.test(
-          String(d.label || "")
-        )
-      );
-      const backId = String(back?.deviceId || "");
-      if (!backId || backId === settings.deviceId) return stream;
-      const rear = await md.getUserMedia({
-        audio: false,
-        video: { deviceId: { exact: backId } },
-      });
-      stream.getTracks().forEach((t) => t.stop());
-      return rear;
-    } catch {
-      return stream;
-    }
+    throw lastErr || new Error("sin_camara");
   }
 
   function prepCameraVideoEl_(video) {
     if (!video) return;
-    video.setAttribute("playsinline", "");
-    video.setAttribute("webkit-playsinline", "");
+    video.setAttribute("playsinline", "true");
+    video.setAttribute("webkit-playsinline", "true");
+    video.setAttribute("autoplay", "");
+    video.setAttribute("muted", "");
     video.playsInline = true;
     video.muted = true;
-    video.setAttribute("muted", "");
+    video.defaultMuted = true;
     video.autoplay = true;
+    try {
+      video.controls = false;
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function waitVideoFrames_(video, ms = 2000) {
+    if (!video) return Promise.resolve(false);
+    if (video.videoWidth > 1 && video.readyState >= 2) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (ok) => {
+        if (done) return;
+        done = true;
+        video.removeEventListener("loadedmetadata", onReady);
+        video.removeEventListener("playing", onReady);
+        video.removeEventListener("loadeddata", onReady);
+        clearTimeout(timer);
+        resolve(!!ok);
+      };
+      const onReady = () => {
+        if (video.videoWidth > 1 || video.readyState >= 2) finish(true);
+      };
+      video.addEventListener("loadedmetadata", onReady);
+      video.addEventListener("playing", onReady);
+      video.addEventListener("loadeddata", onReady);
+      const timer = setTimeout(
+        () => finish(video.videoWidth > 1 || video.readyState >= 2),
+        ms
+      );
+      onReady();
+    });
   }
 
   async function startCamera() {
@@ -11428,19 +11435,52 @@
     // jsQR en paralelo — NUNCA await antes de getUserMedia
     scanner.ensureJsQr?.().catch(() => {});
 
+    const onCode = (text, key) => handleWorkerQrCode(text, key);
+    const onBusy = () => {
+      if (msg && !state.workerQrBusy) {
+        msg.textContent = "Espere… procesando";
+      }
+    };
+
     try {
       // start() dispara getUserMedia en este mismo tick del click
-      await scanner.start(
-        video,
-        (text, key) => handleWorkerQrCode(text, key),
-        () => {
-          if (msg && !state.workerQrBusy) {
-            msg.textContent = "Espere… procesando";
-          }
-        },
-        { gesture: true }
-      );
+      await scanner.start(video, onCode, onBusy, { gesture: true });
       state.workerQrStream = scanner.stream || null;
+      await waitVideoFrames_(video, 2200);
+
+      // Si sigue negro (iPhone): reintento simple con permiso ya dado
+      if (!(video.videoWidth > 1)) {
+        if (msg) msg.textContent = "Reactivando cámara…";
+        try {
+          await scanner.stop?.(true);
+        } catch {
+          /* ignore */
+        }
+        state.workerQrScanner = null;
+        const again = getWorkerQrScanner();
+        prepCameraVideoEl_(video);
+        await again.start(video, onCode, onBusy, {
+          gesture: false,
+          simple: true,
+        });
+        state.workerQrStream = again.stream || null;
+        await waitVideoFrames_(video, 2200);
+      }
+
+      if (!(video.videoWidth > 1)) {
+        if (msg) {
+          msg.textContent = "Toque el recuadro negro para activar la cámara";
+        }
+        toast("Toque el recuadro negro · se abre la cámara");
+        const frame = video.closest(".worker-qr-frame") || video;
+        const once = async () => {
+          frame.removeEventListener("click", once);
+          await startWorkerQrCamera(mode);
+        };
+        frame.addEventListener("click", once, { once: true });
+        return;
+      }
+
       if (msg) {
         msg.textContent = counting
           ? "Escanee el fotocheck · luego escriba la cantidad"
@@ -11458,14 +11498,25 @@
         msg.textContent =
           /NotAllowed|Permission|Security/i.test(name)
             ? "Permiso de cámara denegado · actívelo en Ajustes"
-            : "Toque de nuevo para abrir la cámara";
+            : "Toque el recuadro negro para abrir la cámara";
       }
       toast(
         /NotAllowed|Permission|Security/i.test(name)
           ? "Active el permiso de cámara en el celular"
-          : "Toque otra vez · se abrirá la cámara"
+          : "Toque el recuadro negro · se abrirá la cámara"
       );
-      stopWorkerQrCamera();
+      const frame = video.closest(".worker-qr-frame") || video;
+      const once = async () => {
+        frame.removeEventListener("click", once);
+        await startWorkerQrCamera(mode);
+      };
+      frame.addEventListener("click", once, { once: true });
+      // Dejar overlay abierto para que puedan tocar el recuadro
+      try {
+        video.srcObject = null;
+      } catch {
+        /* ignore */
+      }
     }
   }
 
