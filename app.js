@@ -40,7 +40,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v491";
+  const APP_VERSION = "v524";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -127,8 +127,9 @@
     { key: "descarte-deshidratado", label: "Descarte - deshidratado", short: "Descarte", observacion: "DESCARTE - DESHIDRATADO" },
   ];
   const DEFAULT_PIN = "";
-  /** Contraseña en pausa: por ahora solo QR. Reactivar con true cuando toque. */
-  const PASSWORD_REQUIRED = false;
+  /** Guías en campo: QR + contraseña (primera vez = DNI, luego cambio obligatorio). */
+  const PASSWORD_REQUIRED = true;
+  const VERSION_CHECK_KEY = "qb-supervisores-version-seen";
   /** Por ahora: tras vincular NO pasar a Datos de campo */
   const SESSION_FORM_ENABLED = false;
   function getPage() {
@@ -227,9 +228,60 @@
     );
   }
 
+  /** Supervisores: Code.gs directo (login + sync · sin Netlify Functions). */
+  function scriptSupervisoresUrl() {
+    return String(window.QB_SCRIPT?.SUPERVISORES || "").trim();
+  }
+
   /** Excel → Drive: URL …/exec de Code-excel-drive.gs */
   function scriptExcelDriveUrl() {
     return String(window.QB_SCRIPT?.EXCEL_DRIVE || "").trim();
+  }
+
+  /**
+   * POST directo a Code.gs (text/plain evita preflight CORS).
+   */
+  async function postSupervisoresToAppsScript(action, payload) {
+    const url = scriptSupervisoresUrl();
+    if (!url) {
+      return {
+        ok: false,
+        error:
+          "Falta QB_SCRIPT.SUPERVISORES en api-config.js (URL /exec de Code.gs)",
+      };
+    }
+    const body = {
+      action: String(action || "").trim(),
+      ...(payload && typeof payload === "object" ? payload : {}),
+      data: payload && typeof payload === "object" ? payload : {},
+    };
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        redirect: "follow",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify(body),
+      });
+      const text = await res.text();
+      const parsed = parseAppsScriptJson(text);
+      if (!parsed) {
+        return {
+          ok: false,
+          error: "Code.gs no respondió bien. Publique Nueva versión e intente.",
+        };
+      }
+      return parsed;
+    } catch {
+      return {
+        ok: false,
+        error: "No se pudo contactar Code.gs. Revise internet y la URL /exec.",
+      };
+    }
+  }
+
+  function makeDirectAuthToken(dni) {
+    const clean = String(dni || "").replace(/\D/g, "");
+    return `direct:${clean}:${Date.now()}`;
   }
 
   function isGuiasCloudAction(action) {
@@ -285,11 +337,22 @@
       guiasSendIdFromPayload(data) ||
       String(parsed.data?.sendId || parsed.sendId || "").trim();
     if (sendId) markGuiasSendAcknowledged(sendId);
+    const detalleRows = Number(parsed.data?.detalleRows || 0);
+    const detalleError = String(parsed.data?.detalleError || "").trim();
+    const guiasCount = Array.isArray(data?.guias) ? data.guias.length : 0;
+    // No spamear toast aquí: el flush/notifyUser avisa al terminar la cola.
+    if (detalleError) {
+      console.warn("guias detalleError", detalleError);
+    } else if (guiasCount > 0 && detalleRows === 0) {
+      console.warn("guias sin detalleRows", parsed.data);
+    }
     return {
       ok: true,
       parsed,
       status: res.status,
       duplicate: !!(parsed.duplicate || parsed.data?.duplicate),
+      detalleRows,
+      detalleError,
     };
   }
 
@@ -632,13 +695,16 @@
         }
       }
       saveDriveQueue(remain);
-      updateNetworkUI();
-      if (sent > 0) {
-        toast(
-          remain.length
-            ? `Drive: ${sent} subido(s) · ${remain.length} pendiente(s)`
-            : `Drive: ${sent} Excel subido(s)`
+      updateNetworkUI(); // si total → 0, avisa "Sin pendientes · todo subió bien"
+      if (sent > 0 && remain.length) {
+        notifyUser(
+          "Q Berries · Drive",
+          `Drive: ${sent} subido(s) · ${remain.length} pendiente(s)`,
+          { tag: "qb-drive-partial" }
         );
+        renderHarvestHistory();
+        renderHarvestDayChecklist();
+      } else if (sent > 0) {
         renderHarvestHistory();
         renderHarvestDayChecklist();
       }
@@ -1186,7 +1252,7 @@
   applyPlatformClass();
   syncComputerBlock();
   window.addEventListener("resize", syncComputerBlock);
-  paintGreeting("#harvestSupervisor", getIdentity());
+  // paintGreeting se llama tras init (state ya existe); no aquí.
 
   try {
     if ("scrollRestoration" in history) history.scrollRestoration = "manual";
@@ -1779,6 +1845,8 @@
       "/data/grupos-licapa.json",
       "/data/trabajadores.json",
       "/vendor/jsQR.min.js",
+      "/vendor/scanner.js",
+      "/vendor/voice.js",
       "/vendor/sweetalert2.all.min.js",
     ].forEach((url) => {
       fetch(url).catch(() => {});
@@ -1822,7 +1890,7 @@
    *  horaRecojo: string,
    * }} Guia */
 
-  const GUIA_NUM_LEN = 6;
+  const GUIA_NUM_LEN = 7;
 
   function normalizeNumeroGuia(raw) {
     return String(raw || "").replace(/\D/g, "").slice(0, GUIA_NUM_LEN);
@@ -1967,11 +2035,33 @@
     scanProcessing: false,
     sessionBooting: false,
     pendingIdentity: null,
+    pendingLoginToken: "",
+    pendingLoginPin: "",
     online: typeof navigator !== "undefined" ? navigator.onLine : true,
+    /** Último total de pendientes (para avisar al pasar a 0). */
+    lastPendingTotal: null,
     camStream: /** @type {MediaStream|null} */ (null),
     camTimer: 0,
+    workerQrStream: /** @type {MediaStream|null} */ (null),
+    workerQrTimer: 0,
+    workerQrBusy: false,
+    /** @type {InstanceType<typeof window.FieldScanner>|null} */
+    workerQrScanner: null,
+    /** "add" = alta de personal · "count" = sumar jarras por QR */
+    workerQrMode: "add",
+    /** Escaneos / jarras sumadas en esta sesión de cámara. */
+    workerQrSessionCount: 0,
+    /** Último DNI hablado en conteo (nombre solo al cambiar fotocheck). */
+    workerQrLastCountDni: "",
+    /** Trabajador activo para sumar cantidad manual. */
+    workerQrActiveDni: "",
     lastScanDni: "",
     lastScanAt: 0,
+    lastWorkerQrDni: "",
+    lastWorkerQrAt: 0,
+    lastProcessedQR: "",
+    lastRepeatQR: "",
+    jarSlotHintTimer: 0,
     thanksRedirect: false,
     thanksRedirectTimer: 0,
     activeExportSnapshot: null,
@@ -2424,17 +2514,45 @@
     state.lotes = merged.lotes;
   }
 
+  function findLoteByCod(codLote) {
+    const code = String(codLote || "").trim().toUpperCase();
+    if (!code) return null;
+    return (
+      state.lotes.find(
+        (l) => String(l.codLote || "").trim().toUpperCase() === code
+      ) || null
+    );
+  }
+
+  /** Resuelve lote por codLote (preciso) o por número + etapa. */
+  function resolveLoteRef(value, etapa) {
+    const raw = String(value || "").trim();
+    if (!raw) return null;
+    const byCode = findLoteByCod(raw);
+    if (byCode) return byCode;
+    return findLote(raw, etapa);
+  }
+
   function findLote(lote, etapa) {
     const key = String(lote || "").trim().toUpperCase();
     if (!key) return null;
+    const byCode = findLoteByCod(key);
+    if (byCode) return byCode;
     const fund = normalizeFundo(etapa);
-    const matches = state.lotes.filter((l) => String(l.lote).toUpperCase() === key);
+    const matches = state.lotes.filter(
+      (l) => String(l.lote).toUpperCase() === key
+    );
     if (fund && fund !== "Licapa III") {
       const hit = matches.find((l) => normalizeFundo(l.etapa) === fund);
       if (hit) return hit;
       const custom = matches.find((l) => !normalizeFundo(l.etapa));
       if (custom) return custom;
       return null;
+    }
+    // Si hay varios con el mismo número, no adivinar Sekoya: preferir cod exacto ya cubierto.
+    if (matches.length > 1) {
+      const withCode = matches.filter((l) => String(l.codLote || "").trim());
+      if (withCode.length === 1) return withCode[0];
     }
     return matches[0] || null;
   }
@@ -2931,17 +3049,18 @@
         .filter((l) => {
           if (!q) return true;
           const loteQuery = q.replace(/^lote\s*/i, "").trim();
-          const hay = `${l.lote} ${l.codLote || ""}`.toLowerCase();
+          const hay = `${l.lote} ${l.codLote || ""} ${l.modulo || ""} ${l.turno || ""} ${l.variedad || ""} ${l.etapa || ""}`.toLowerCase();
           return hay.includes(loteQuery);
         })
         .map((l) => {
-          const blocked = isHarvestLoteBlocked(l.lote, state.harvest.tipo);
+          const pickKey = String(l.codLote || l.lote || "").trim();
+          const blocked = isHarvestLoteBlocked(pickKey, state.harvest.tipo);
           return {
-            key: l.lote,
+            key: pickKey,
             primary: `Lote ${l.lote}`,
             secondary: blocked
-              ? "Ya enviado · bloqueado"
-              : `${l.etapa ? `${l.etapa} · ` : ""}${l.modulo || "—"} · T${l.turno || "—"} · ${l.variedad || l.codLote || ""}`.replace(
+              ? "Finalizado o subido · no editable aquí"
+              : `${l.etapa ? `${l.etapa} · ` : ""}${l.modulo || "—"} · T${l.turno || "—"} · ${l.variedad || "—"}`.replace(
                   /\s·\s$/,
                   ""
                 ),
@@ -2997,7 +3116,8 @@
     } else if (state.picker?.kind === "grupoNum") {
       selected = $("#vinGrupo")?.value || "";
     } else if (state.picker?.kind === "harvestLote") {
-      selected = state.harvest.lote || "";
+      selected =
+        String(state.harvest.codLote || state.harvest.lote || "").trim();
     } else if (state.picker?.kind === "guidesDescarteLote") {
       selected = findGuidesDescarteItem(state.picker.guiaId)?.lote || "";
     } else if (state.picker?.kind === "harvestType") {
@@ -3077,13 +3197,53 @@
     if (ctx.kind === "harvestLote") {
       if (isHarvestLoteBlocked(v, state.harvest.tipo)) {
         toast(
-          `Lote ${v} ya enviado en ${harvestTypeShort(state.harvest.tipo)} · elija otro`
+          `Lote finalizado o ya subido · ábralo en “Lotes finalizados” o elija otro`
         );
         return;
       }
-      selectHarvestLote(v);
-      closePicker();
-      toast(`Lote ${v}`);
+      const nextRow = resolveLoteRef(v);
+      if (!nextRow) {
+        toast("No se encontró ese lote en el catálogo");
+        return;
+      }
+      const curKey = harvestLoteDraftKey(
+        state.harvest.lote,
+        state.harvest.codLote
+      );
+      const nextKey = harvestLoteDraftKey(nextRow.lote, nextRow.codLote);
+      const changing =
+        curKey && nextKey && curKey !== nextKey;
+      const workerCount = (state.harvest.workers || []).length;
+
+      const applyChange = () => {
+        const result = selectHarvestLote(v);
+        closePicker();
+        if (result?.ok) {
+          const row = result.lote;
+          toast(
+            row
+              ? `Lote ${row.lote} · ${row.variedad || "—"}`
+              : `Lote ${v}`
+          );
+        } else if (result?.reason === "blocked") {
+          toast("Ese lote no se puede elegir ahora");
+        } else if (result?.reason === "missing") {
+          toast("No se encontró ese lote en el catálogo");
+        }
+      };
+
+      // Equivocación de lote: permitir cambiar con cuidado si ya hay personal.
+      if (changing && workerCount > 0) {
+        closePicker();
+        confirmModal(
+          "Cambiar de lote",
+          `Ahora está en lote ${state.harvest.lote || "—"} (${state.harvest.variedad || "—"}). ¿Pasar a lote ${nextRow.lote} (${nextRow.variedad || "—"})?\n\nLos ${workerCount} trabajador(es) se mantienen en el nuevo lote.`,
+          applyChange,
+          "Sí, cambiar lote"
+        );
+        return;
+      }
+      applyChange();
       return;
     }
     if (ctx.kind === "guidesDescarteLote") {
@@ -3310,7 +3470,15 @@
   }
 
   function identityFullName(identity) {
-    const id = identity || state.identity || getIdentity() || {};
+    let id = identity || null;
+    if (!id) {
+      try {
+        id = state?.identity || null;
+      } catch {
+        id = null;
+      }
+    }
+    if (!id) id = getIdentity() || {};
     const dni = String(id.dni || "").replace(/\D/g, "");
     const fromId = String(id.nombre || "").trim();
     if (fromId) return fromId;
@@ -3573,6 +3741,7 @@
   function hideAllScreens() {
     [
       "#lockScreen",
+      "#changePassScreen",
       "#securityScreen",
       "#vinculoScreen",
       "#harvestScreen",
@@ -3584,11 +3753,21 @@
     });
   }
 
+  function setAuthMsg(el, text, kind) {
+    if (!el) return;
+    el.textContent = text || "";
+    el.classList.remove("is-error", "is-info", "is-ok");
+    if (!text) return;
+    el.classList.add(
+      kind === "info" ? "is-info" : kind === "ok" ? "is-ok" : "is-error"
+    );
+  }
+
   function showSecurityLogin(msg, opts = {}) {
     state.scanProcessing = false;
     hideAppLoader(true);
     setQrLoading(false);
-    $("#qrFrame")?.classList.remove("is-scanning");
+    stopCamera();
     closeSheets();
     closePicker();
     const force = !!opts.force;
@@ -3602,67 +3781,84 @@
       ) {
         state.identity = saved;
         setIdentity(saved);
-        // Vincular es opcional: con DNI ya puede usar Registro
         showMainFlow();
         return;
       }
     } else {
       setIdentity(null);
+      state.pendingIdentity = null;
+      state.pendingLoginToken = "";
+      state.pendingLoginPin = "";
     }
     if (getPage() !== "scan") {
       goTo("scan", true);
       return;
     }
     hideAllScreens();
+    // Nunca mostrar "Crear contraseña" al abrir: solo tras primer login válido.
+    const change = $("#changePassScreen");
+    if (change) {
+      change.hidden = true;
+      change.classList.remove("is-busy");
+    }
     const screen = $("#securityScreen");
     if (screen) screen.hidden = false;
+    const title = $("#loginTitle");
+    if (title) title.textContent = "Iniciar sesión";
+    const stepLabel = $("#loginStepLabel");
+    if (stepLabel) stepLabel.textContent = "Ingrese su usuario y contraseña";
+    if ($("#loginForm")) $("#loginForm").hidden = false;
+    if ($("#authCard")) $("#authCard").classList.remove("is-busy");
+    if ($("#loginDni")) $("#loginDni").value = "";
+    if ($("#loginPass")) $("#loginPass").value = "";
+    setAuthMsg($("#pinMsg"), msg || "", msg ? "error" : "");
+    setAuthMsg($("#secMsg"), "", "");
     hydrateIcons(screen);
     updateNetworkUI();
-    const formMsg = $("#secMsg");
-    if (formMsg) formMsg.textContent = msg || "";
-    const found = $("#secFound");
-    if (found) {
-      found.hidden = true;
-      found.classList.remove("is-found");
-    }
-    const overlay = $("#qrOverlay");
-    const overlayTxt = $("#qrOverlayText");
-    if (overlayTxt) overlayTxt.textContent = "Toque para activar la cámara";
-    if (overlay) overlay.hidden = false;
-    if ($("#btnStartCam")) $("#btnStartCam").hidden = false;
-    if ($("#btnStopCam")) $("#btnStopCam").hidden = true;
-    // Solo mostrar "Cerrar sesión" si ya hay sesión autenticada
     if ($("#btnSecBack")) {
       const hasSession = PASSWORD_REQUIRED
         ? !!(authenticatedDni() && authenticatedToken())
         : !!(getIdentity()?.dni || authenticatedDni());
       $("#btnSecBack").hidden = !hasSession;
     }
+    setTimeout(() => $("#loginDni")?.focus(), 80);
   }
 
+  /** Compat: deja listo el login con DNI ya validado (p. ej. flujos internos). */
   function showPasswordGate(identity) {
     stopCamera();
     state.pendingIdentity = identity;
     hideAllScreens();
-    const screen = $("#lockScreen");
+    const screen = $("#securityScreen");
     if (screen) screen.hidden = false;
-    const title = $("#loginTitle");
-    const copy = $("#loginCopy");
-    const hint = $("#pinHint");
-    const input = $("#loginPass");
-    const form = $("#loginForm");
-    const msg = $("#pinMsg");
-    if (title) title.textContent = "Confirme su identidad";
-    if (copy) copy.textContent = `${identity.nombre} · DNI ${identity.dni}`;
-    if (hint) hint.textContent = "Ingrese su contraseña personal";
-    if (form) form.hidden = false;
-    if (msg) msg.textContent = "";
-    if (input) {
-      input.value = "";
-      input.focus();
+    if ($("#loginForm")) $("#loginForm").hidden = false;
+    if ($("#loginDni")) $("#loginDni").value = String(identity?.dni || "");
+    setAuthMsg($("#pinMsg"), "", "");
+    if ($("#loginPass")) {
+      $("#loginPass").value = "";
+      setTimeout(() => $("#loginPass")?.focus(), 80);
     }
     hydrateIcons(screen);
     updateNetworkUI();
+  }
+
+  function submitLoginForm() {
+    const raw = String($("#loginDni")?.value || "").replace(/\D/g, "");
+    if ($("#loginDni")) $("#loginDni").value = raw;
+    const ok = validateSecurityDni(raw);
+    if (!ok) {
+      const msg = $("#pinMsg");
+      if (msg && !msg.textContent) {
+        setAuthMsg(msg, "DNI no autorizado · solo Supervisores de Cosecha", "error");
+      }
+      return;
+    }
+    state.pendingIdentity = ok;
+    attemptLogin($("#loginPass")?.value);
+  }
+
+  function continueAuthWithDni() {
+    submitLoginForm();
   }
 
   function ensureSessionGate() {
@@ -3677,6 +3873,7 @@
     if (pin) sessionStorage.setItem(SESSION_PIN_KEY, pin);
     else if (!sessionPin()) sessionStorage.setItem(SESSION_PIN_KEY, getPin());
     showSecurityLogin("");
+    ensureNotifyPermission().catch(() => {});
   }
 
   function wipeLocalAppData() {
@@ -3741,19 +3938,19 @@
     setIdentity(null);
     requestCacheRefresh();
     if (getPage() === "scan") {
-      showSecurityLogin("Escanee su carnet QR", { force: true });
+      showSecurityLogin("", { force: true });
     } else {
       goTo("scan", true);
     }
   }
 
   const LOGOUT_WARN =
-    "Se borrará TODO en este celular: historial, guías, conteos (Suma/Resta/Descarte), DNIs agregados, lotes extras y datos pendientes. Tendrá que escanear su carnet otra vez.";
+    "Se borrará TODO en este celular: historial, guías, conteos (Suma/Resta/Descarte), DNIs agregados, lotes extras y datos pendientes. Tendrá que iniciar sesión otra vez.";
 
   function requireQrLogin() {
     ensureSessionGate();
     if (!hasQrLogin()) {
-      showSecurityLogin("Debe escanear su carnet QR");
+      showSecurityLogin("Inicie sesión para continuar");
       return false;
     }
     return true;
@@ -3763,7 +3960,7 @@
     stopCamera();
     ensureSessionGate();
     if (!hasQrLogin()) {
-      showSecurityLogin("Escanee su carnet QR para continuar");
+      showSecurityLogin("Inicie sesión para continuar");
       return;
     }
     const id = state.identity || getIdentity();
@@ -3817,13 +4014,17 @@
   function validateSecurityDni(raw) {
     const dni = extractDni(raw);
     const p = lookupSupervisor(dni);
+    const msgEl = $("#pinMsg") || $("#secMsg");
     if (!dni || dni.length < 8) {
-      $("#secMsg").textContent = "QR sin DNI válido · intente de nuevo";
+      setAuthMsg(msgEl, "Ingrese un DNI válido de 8 dígitos", "error");
       return null;
     }
     if (!p) {
-      $("#secMsg").textContent =
-        `DNI ${dni} · No autorizado · solo Supervisores de Cosecha (COSTO DE COSECHA)`;
+      setAuthMsg(
+        msgEl,
+        `DNI ${dni} · No autorizado · solo Supervisores de Cosecha`,
+        "error"
+      );
       return null;
     }
     return {
@@ -4006,7 +4207,11 @@
     return runCloudFlushExclusive(async () => {
       if (!navigator.onLine) {
         updateNetworkUI();
-        return { sent: 0, remain: loadCloudDataQueue().length };
+        const pendingOff = loadCloudDataQueue().length;
+        if (pendingOff > 0) {
+          toast(`Sin internet · ${pendingOff} pendiente(s)`);
+        }
+        return { sent: 0, remain: pendingOff };
       }
 
       const queue = loadCloudDataQueue();
@@ -4015,21 +4220,25 @@
         return { sent: 0, remain: 0 };
       }
 
+      toast(`Espere, subiendo ${queue.length}…`);
+
       const guiasItems = queue.filter((item) => isGuiasCloudAction(item.action));
       const otherItems = queue.filter((item) => !isGuiasCloudAction(item.action));
 
       // Guías: directo a Apps Script (no necesita Netlify Functions)
       // Resto (cosecha/manuales): sí usa proxy Netlify
-      if (otherItems.length && !canUseCloudApi()) {
+      if (otherItems.length && !canUseCloudApi() && !scriptSupervisoresUrl()) {
         const ready = await ensureCloudReady_(3000);
         if (!ready && !guiasItems.length) {
           updateNetworkUI();
+          toast("Sin respuesta · queda en pendientes");
           return { sent: 0, remain: loadCloudDataQueue().length };
         }
       }
 
       const remain = [];
       let sent = 0;
+      let hadNetworkError = false;
 
       for (const item of queue) {
         try {
@@ -4065,6 +4274,27 @@
             continue;
           }
 
+          // Directo a Code.gs (sin token · sin Netlify) — más rápido.
+          if (scriptSupervisoresUrl()) {
+            const result = await postSupervisoresToAppsScript(
+              item.action,
+              item.data
+            );
+            if (result.ok === true) sent += 1;
+            else if ((item.attempts || 0) + 1 >= MAX_CLOUD_QUEUE_ATTEMPTS) {
+              remain.push({
+                ...item,
+                attempts: MAX_CLOUD_QUEUE_ATTEMPTS,
+                lastError: result?.message || result?.error || "Error al subir",
+              });
+            } else {
+              remain.push(
+                bumpCloudQueueRetry(item, result?.message || result?.error)
+              );
+            }
+            continue;
+          }
+
           if (!canUseCloudApi()) {
             remain.push(item);
             continue;
@@ -4089,6 +4319,7 @@
             });
           } else remain.push(bumpCloudQueueRetry(item, result?.message));
         } catch (err) {
+          hadNetworkError = true;
           if ((item.attempts || 0) + 1 >= MAX_CLOUD_QUEUE_ATTEMPTS) {
             remain.push({
               ...item,
@@ -4100,9 +4331,21 @@
       }
 
       saveCloudDataQueue(mergeCloudQueueAfterFlush(queue, remain));
-      updateNetworkUI();
+      updateNetworkUI(); // si total pendientes → 0, notifyPendingClearedIfNeeded avisa
       const pending = loadCloudDataQueue().length;
-      if (sent > 0 && pending === 0) toast("Datos enviados correctamente");
+      if (sent > 0 && pending > 0) {
+        notifyUser(
+          "Q Berries · Parcial",
+          `Subido · ${pending} pendiente(s)`,
+          { tag: "qb-cloud-partial" }
+        );
+      } else if (hadNetworkError || (sent === 0 && pending > 0)) {
+        notifyUser(
+          "Q Berries · Pendiente",
+          "Sin respuesta · queda en pendientes",
+          { tag: "qb-cloud-pending" }
+        );
+      }
       if (sent > 0 && getPage() === "vinculo") {
         refreshVinGuiasFeed({ force: true }).catch(() => {});
       }
@@ -4113,10 +4356,6 @@
   /** Solo proxy Netlify (/.netlify/functions/…) */
   function canUseCloudApi() {
     return !!navigator.onLine && !!state.cloudApi;
-  }
-
-  function canUseNetlifyProxy() {
-    return canUseCloudApi();
   }
 
   function setThanksSyncStatus(text, mode) {
@@ -4163,6 +4402,7 @@
    */
   function flushPendingUploadsOnReconnect() {
     if (!navigator.onLine) return;
+    ensureNotifyPermission().catch(() => {});
     flushDriveQueue().catch(() => {});
     // Guías (Apps Script) y cosecha en cola: no bloquear por Netlify.
     flushCloudDataQueue().catch(() => {});
@@ -4175,147 +4415,159 @@
 
   async function flushVinculoQueue() {
     return runVinculoFlushExclusive(async () => {
-    state.online = navigator.onLine;
-    if (!state.online) {
-      updateNetworkUI();
-      return {
-        sent: 0,
-        remain: loadVinculoQueue().length,
-        reason: "offline",
-        alreadyRegistered: false,
-      };
-    }
-    if (!canUseCloudApi()) {
-      const ready = await ensureCloudReady_(3000);
-      if (!ready) {
+      state.online = navigator.onLine;
+      if (!state.online) {
         updateNetworkUI();
         return {
           sent: 0,
           remain: loadVinculoQueue().length,
-          reason: "no-api",
+          reason: "offline",
           alreadyRegistered: false,
         };
       }
-    }
-    ensureSessionGate();
-    const q = loadVinculoQueue();
-    if (!q.length) {
-      updateNetworkUI();
-      return { sent: 0, remain: 0, reason: "empty", alreadyRegistered: false };
-    }
-    updateNetworkUI();
-    const remain = [];
-    let sent = 0;
-    let lastError = "";
-    let alreadyRegistered = false;
-    let lastMessage = "";
-    for (let i = 0; i < q.length; i++) {
-      const item = q[i];
-      const data = buildVinculoPayload(item);
-      if (
-        !data.dni ||
-        !/^9\d{8}$/.test(data.celular) ||
-        !isValidGrupoNum_(data.grupo) ||
-        !isValidGrupoLic_(data.grupoLic) ||
-        !data.supervisorGlobal
-      ) {
-        continue;
-      }
-      try {
-        const body = {
-          action: "registrarVinculo",
-          authToken: data.authToken || authenticatedToken(),
-          data,
-        };
-        const res = await fetch(API.sync, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        if (res.status === 405) {
-          state.cloudApi = false;
-          state.netlifyReady = false;
-          for (let j = i; j < q.length; j++) {
-            remain.push(buildVinculoPayload(q[j]));
-          }
-          lastError = "API no disponible (405)";
-          break;
+      // Directo a Code.gs (sin Netlify / sin token). Fallback proxy solo si no hay URL.
+      const useDirect = !!scriptSupervisoresUrl();
+      if (!useDirect && !canUseCloudApi()) {
+        const ready = await ensureCloudReady_(3000);
+        if (!ready) {
+          updateNetworkUI();
+          return {
+            sent: 0,
+            remain: loadVinculoQueue().length,
+            reason: "no-api",
+            alreadyRegistered: false,
+          };
         }
-        const json = await res.json().catch(() => ({}));
-        const nested = json && typeof json.data === "object" ? json.data : null;
-        const nestedData =
-          nested && typeof nested.data === "object" ? nested.data : nested;
-        const ok = res.ok && (json.ok === true || nested?.ok === true);
-        if (ok) {
-          const msg = String(
-            json.message ||
-              nested?.message ||
-              nestedData?.message ||
-              ""
-          );
-          const wasRegistered = !!(
-            json.alreadyRegistered === true ||
-            nested?.alreadyRegistered === true ||
-            nestedData?.alreadyRegistered === true ||
-            /ya se tiene (este )?dni registrado/i.test(msg)
-          );
-          if (wasRegistered) alreadyRegistered = true;
-          lastMessage = wasRegistered
-            ? "Ya se tiene este DNI registrado"
-            : "Fue guardado correctamente";
-          markVinculoDone(
-            data.dni,
-            data.celular,
-            data.supervisorGlobal,
-            data.grupo,
-            data.grupoLic
-          );
-          sent += 1;
-        } else {
-          lastError =
-            json?.error ||
-            nested?.message ||
-            nested?.error ||
-            json?.message ||
-            "Error al guardar";
-          if (
-            json?.code === "UNAUTHORIZED" ||
-            nested?.code === "UNAUTHORIZED"
-          ) {
-            lastError = "UNAUTHORIZED · revise API_TOKEN en Netlify";
+      }
+      ensureSessionGate();
+      const q = loadVinculoQueue();
+      if (!q.length) {
+        updateNetworkUI();
+        return { sent: 0, remain: 0, reason: "empty", alreadyRegistered: false };
+      }
+      updateNetworkUI();
+      const remain = [];
+      let sent = 0;
+      let lastError = "";
+      let alreadyRegistered = false;
+      let lastMessage = "";
+      for (let i = 0; i < q.length; i++) {
+        const item = q[i];
+        const data = buildVinculoPayload(item);
+        if (
+          !data.dni ||
+          !/^9\d{8}$/.test(data.celular) ||
+          !isValidGrupoNum_(data.grupo) ||
+          !isValidGrupoLic_(data.grupoLic) ||
+          !data.supervisorGlobal
+        ) {
+          continue;
+        }
+        try {
+          let json = {};
+          let nested = null;
+          let nestedData = null;
+          let ok = false;
+
+          if (useDirect) {
+            json = await postSupervisoresToAppsScript("registrarVinculo", data);
+            nested = json && typeof json.data === "object" ? json.data : null;
+            nestedData =
+              nested && typeof nested.data === "object" ? nested.data : nested;
+            ok = json.ok === true;
+          } else {
+            const body = {
+              action: "registrarVinculo",
+              authToken: data.authToken || authenticatedToken(),
+              data,
+            };
+            const res = await fetch(API.sync, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(body),
+            });
+            if (res.status === 405) {
+              state.cloudApi = false;
+              state.netlifyReady = false;
+              for (let j = i; j < q.length; j++) {
+                remain.push(buildVinculoPayload(q[j]));
+              }
+              lastError = "API no disponible (405)";
+              break;
+            }
+            json = await res.json().catch(() => ({}));
+            nested = json && typeof json.data === "object" ? json.data : null;
+            nestedData =
+              nested && typeof nested.data === "object" ? nested.data : nested;
+            ok = res.ok && (json.ok === true || nested?.ok === true);
           }
+
+          if (ok) {
+            const msg = String(
+              json.message || nested?.message || nestedData?.message || ""
+            );
+            const wasRegistered = !!(
+              json.alreadyRegistered === true ||
+              nested?.alreadyRegistered === true ||
+              nestedData?.alreadyRegistered === true ||
+              /ya se tiene (este )?dni registrado/i.test(msg)
+            );
+            if (wasRegistered) alreadyRegistered = true;
+            lastMessage = wasRegistered
+              ? "Ya se tiene este DNI registrado"
+              : "Fue guardado correctamente";
+            markVinculoDone(
+              data.dni,
+              data.celular,
+              data.supervisorGlobal,
+              data.grupo,
+              data.grupoLic
+            );
+            sent += 1;
+          } else {
+            lastError =
+              json?.error ||
+              nested?.message ||
+              nested?.error ||
+              json?.message ||
+              "Error al guardar";
+            remain.push({
+              ...data,
+              queuedAt: item.queuedAt || new Date().toISOString(),
+            });
+          }
+        } catch (err) {
+          lastError = String(err && err.message ? err.message : err);
           remain.push({
             ...data,
             queuedAt: item.queuedAt || new Date().toISOString(),
           });
         }
-      } catch (err) {
-        lastError = String(err && err.message ? err.message : err);
-        remain.push({
-          ...data,
-          queuedAt: item.queuedAt || new Date().toISOString(),
-        });
       }
-    }
       const mergedRemain = mergeVinculoQueueAfterFlush(q, remain);
       saveVinculoQueue(mergedRemain);
-    updateNetworkUI();
-      if (sent > 0 && mergedRemain.length === 0) {
-      toast(
-        alreadyRegistered
-          ? "Ya se tiene este DNI registrado"
-          : "Fue guardado correctamente"
-      );
+      updateNetworkUI(); // si total → 0, avisa "Sin pendientes · todo subió bien"
+      if (sent > 0 && mergedRemain.length === 0 && alreadyRegistered) {
+        // Caso especial: DNI ya existía (sigue siendo útil avisarlo)
+        notifyUser(
+          "Q Berries · Vínculo",
+          "Ya se tiene este DNI registrado",
+          { tag: "qb-vinculo-ok" }
+        );
       } else if (sent > 0 && mergedRemain.length) {
-        toast(`Enviado parcial · ${mergedRemain.length} pendiente(s)`);
-    }
-    return {
-      sent,
+        notifyUser(
+          "Q Berries · Parcial",
+          `Enviado parcial · ${mergedRemain.length} pendiente(s)`,
+          { tag: "qb-vinculo-partial" }
+        );
+      }
+      return {
+        sent,
         remain: mergedRemain.length,
-      reason: lastError || "ok",
-      alreadyRegistered,
-      message: lastMessage,
-    };
+        reason: lastError || "ok",
+        alreadyRegistered,
+        message: lastMessage,
+      };
     });
   }
 
@@ -4919,13 +5171,12 @@
     }
     $("#qrFrame")?.classList.remove("is-scanning");
     const overlay = $("#qrOverlay");
-    const overlayTxt = $("#qrOverlayText");
-    if (overlayTxt) overlayTxt.textContent = "Cámara detenida";
     if (overlay) {
       overlay.classList.remove("is-loading");
-      overlay.hidden = false;
+      overlay.hidden = true;
     }
-    if ($("#btnStartCam")) $("#btnStartCam").hidden = false;
+    // Login formal: nunca mostrar botones de cámara (eran restos del QR).
+    if ($("#btnStartCam")) $("#btnStartCam").hidden = true;
     if ($("#btnStopCam")) $("#btnStopCam").hidden = true;
   }
 
@@ -5115,8 +5366,8 @@
       const n = Object.keys(state.supervisores).length;
       el.textContent = n
         ? navigator.onLine
-          ? "Listo para escanear · solo Supervisores de Cosecha"
-          : "Listo para escanear · sin internet"
+          ? "Solo supervisores enrolados"
+          : "Sin internet · listado local"
         : "Sin listado de supervisores";
     }
   }
@@ -5130,13 +5381,13 @@
       const nSup = Object.keys(state.supervisores || {}).length;
       if (nSup) {
         el.textContent = navigator.onLine
-          ? "Listo para escanear · solo Supervisores de Cosecha"
-          : "Listo para escanear · sin internet";
+          ? "Solo supervisores enrolados"
+          : "Sin internet · listado local";
         return;
       }
       const n = Object.keys(state.personas).length;
       el.textContent = n
-        ? `Listo para escanear${extra}`
+        ? `Listado listo${extra}`
         : `Preparando…${extra}`;
     };
     setCount("");
@@ -5341,7 +5592,11 @@
   }
 
   function harvestLoteDraftKey(lote, codLote) {
-    const key = String(lote || codLote || "")
+    const code = String(codLote || "")
+      .trim()
+      .toUpperCase();
+    if (code) return code;
+    const key = String(lote || "")
       .trim()
       .toUpperCase();
     return key || "";
@@ -5393,12 +5648,36 @@
 
   function applyHarvestLoteDraft(bucket, lote, savedDraft) {
     const slice = savedDraft ? cloneHarvestLoteSlice(savedDraft) : null;
-    bucket.lote = slice?.lote || lote?.lote || "";
-    bucket.codLote = slice?.codLote || lote?.codLote || "";
-    bucket.modulo = slice?.modulo || lote?.modulo || "";
-    bucket.turno = slice?.turno || lote?.turno || "";
-    bucket.variedad = slice?.variedad || lote?.variedad || "";
-    bucket.workers = slice?.workers || [];
+    // Identidad del lote: siempre del catálogo (evita variedad/módulo viejos).
+    bucket.lote = String(lote?.lote || slice?.lote || "").trim();
+    bucket.codLote = String(lote?.codLote || slice?.codLote || "").trim();
+    bucket.modulo = String(lote?.modulo || slice?.modulo || "").trim();
+    bucket.turno = String(lote?.turno || slice?.turno || "")
+      .trim()
+      .replace(/^T/i, "");
+    bucket.variedad = String(lote?.variedad || slice?.variedad || "").trim();
+    bucket.workers = Array.isArray(slice?.workers) ? slice.workers : [];
+  }
+
+  /** Busca borrador por codLote (nuevo) o número de lote (legado). */
+  function findHarvestLoteSavedDraft(bucket, loteRow, value) {
+    const drafts =
+      bucket?.loteDrafts && typeof bucket.loteDrafts === "object"
+        ? bucket.loteDrafts
+        : {};
+    const keys = [
+      harvestLoteDraftKey(loteRow?.lote, loteRow?.codLote),
+      String(loteRow?.codLote || "").trim().toUpperCase(),
+      String(value || "").trim().toUpperCase(),
+      String(loteRow?.lote || "").trim().toUpperCase(),
+    ].filter(Boolean);
+    const seen = new Set();
+    for (const key of keys) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (drafts[key]) return { draft: drafts[key], key };
+    }
+    return { draft: null, key: keys[0] || "" };
   }
 
   function harvestTypeBucket(tipo) {
@@ -5639,7 +5918,12 @@
     }
   }
 
-  /** Lote ya guardado o finalizado hoy para ese tipo → no se puede volver a elegir. */
+  /**
+   * Lote bloqueado en el picker:
+   * - Finalizado local hoy → usar “Lotes finalizados” para reeditar
+   * - Tipo ya subido a Drive hoy → no reabrir lotes de ese envío
+   * Mientras trabaja (sin finalizar / sin exportar) SÍ puede cambiar de lote si se equivocó.
+   */
   function isHarvestLoteBlocked(lote, tipo) {
     const loteKey = String(lote || "")
       .trim()
@@ -5647,6 +5931,7 @@
     if (!loteKey) return false;
     const tipoKey = normalizeHarvestType(tipo || state.harvest?.tipo);
     if (isHarvestLoteFinishedLocally(loteKey, tipoKey)) return true;
+    if (!isHarvestTypeExportedToday(tipoKey)) return false;
     return todayHarvestSnapshots(tipoKey).some((snap) => {
       const a = String(snap.lote || "")
         .trim()
@@ -6447,21 +6732,28 @@
   function harvestLoteMeta(target) {
     const loteNum = String(target?.lote || "").trim();
     const codLote = String(target?.codLote || "").trim();
-    const fromCatalog = loteNum ? findLote(loteNum) : null;
+    const fromCatalog =
+      (codLote && findLoteByCod(codLote)) ||
+      (loteNum ? resolveLoteRef(loteNum) : null);
     const modulo = String(target?.modulo || fromCatalog?.modulo || "").trim();
     const turno = String(target?.turno || fromCatalog?.turno || "")
       .trim()
       .replace(/^T/i, "");
+    const variedad = String(
+      target?.variedad || fromCatalog?.variedad || ""
+    ).trim();
     const lote = loteNum || codLote || "—";
     const moduloTxt = modulo || "—";
     const turnoTxt = turno || "—";
+    const variedadTxt = variedad || "—";
     return {
       lote,
       modulo: moduloTxt,
       turno: turnoTxt,
+      variedad: variedadTxt,
       title: `Lote ${lote}`,
-      subtitle: `${moduloTxt} · T${turnoTxt}`,
-      full: `Lote ${lote} · ${moduloTxt} · T${turnoTxt}`,
+      subtitle: `${moduloTxt} · T${turnoTxt} · ${variedadTxt}`,
+      full: `Lote ${lote} · ${moduloTxt} · T${turnoTxt} · ${variedadTxt}`,
     };
   }
 
@@ -6469,18 +6761,37 @@
     const input = $("#harvestLote");
     const label = $("#harvestLoteLabel");
     const selected = String(state.harvest.lote || "");
-    if (input) input.value = selected;
+    const selectedCode = String(state.harvest.codLote || "").trim();
+    if (input) input.value = selectedCode || selected;
     if (!label) return;
-    if (selected) {
-      const meta = harvestLoteMeta(
-        findLote(selected) || {
-          lote: selected,
-          modulo: state.harvest.modulo,
-          turno: state.harvest.turno,
-        }
-      );
+    if (selected || selectedCode) {
+      const catalog =
+        (selectedCode && findLoteByCod(selectedCode)) ||
+        resolveLoteRef(selectedCode || selected);
+      const meta = harvestLoteMeta({
+        lote: catalog?.lote || selected,
+        codLote: catalog?.codLote || selectedCode,
+        modulo: catalog?.modulo || state.harvest.modulo,
+        turno: catalog?.turno || state.harvest.turno,
+        variedad: catalog?.variedad || state.harvest.variedad,
+      });
       label.textContent = meta.full;
       label.classList.remove("ph");
+      // Repara estado si el catálogo tiene la variedad correcta y el draft estaba viejo.
+      if (catalog) {
+        if (catalog.variedad && state.harvest.variedad !== catalog.variedad) {
+          state.harvest.variedad = catalog.variedad;
+        }
+        if (catalog.modulo && state.harvest.modulo !== catalog.modulo) {
+          state.harvest.modulo = catalog.modulo;
+        }
+        if (catalog.turno && String(state.harvest.turno) !== String(catalog.turno)) {
+          state.harvest.turno = String(catalog.turno).replace(/^T/i, "");
+        }
+        if (catalog.codLote && state.harvest.codLote !== catalog.codLote) {
+          state.harvest.codLote = catalog.codLote;
+        }
+      }
     } else {
       label.textContent = "Seleccionar lote";
       label.classList.add("ph");
@@ -6524,16 +6835,7 @@
           .join("");
       }
     }
-    if ($("#harvestWorkerCount")) {
-      const total = workers.length;
-      const shown = query
-        ? workers.filter((worker) => workerMatchesTableSearch(worker, query))
-            .length
-        : total;
-      $("#harvestWorkerCount").textContent = query
-        ? `${shown}/${total}`
-        : String(total);
-    }
+    paintHarvestJarSlotHint();
     updateHarvestTableSearchMeta(workers, query);
     if ($("#harvestGrandTotal")) {
       $("#harvestGrandTotal").textContent = fmt(harvestTotal());
@@ -6542,6 +6844,7 @@
 
   function renderHarvest() {
     syncAppDayRollover({ silent: true });
+    ensureHarvestJarSlotHintTimer();
     const identity = state.identity || getIdentity() || {};
     paintGreeting("#harvestSupervisor", identity);
     if ($("#harvestDate")) {
@@ -7456,18 +7759,21 @@
     const grupoLic = currentGuidesLic();
     // Solo guías con dato real (no tarjetas vacías)
     const guias = (state.guias || [])
-      .map((g) => ({
-        id: g.id,
-        numeroGuia: g.numeroGuia,
-        fundo: normalizeFundo(g.fundo),
-        lote: g.lote,
-        modulo: g.modulo,
-        turno: g.turno,
-        variedad: g.variedad,
-        jarras: num(g.jarras),
-        jabas: num(g.jabas),
-        horaRecojo: g.horaRecojo || "",
-      }))
+      .map((g) => {
+        const fundoG = normalizeFundo(g.fundo);
+        const cat = rowForGuiaLote(g, fundoG);
+        return {
+          id: g.id,
+          numeroGuia: formatNumeroGuiaInput(g.numeroGuia),
+          fundo: fundoG,
+          lote: g.lote,
+          modulo: g.modulo || cat?.modulo || "",
+          turno: g.turno || cat?.turno || "",
+          variedad: String(g.variedad || cat?.variedad || "").trim(),
+          jarras: num(g.jarras),
+          jabas: num(g.jabas),
+        };
+      })
       .filter(
         (g) =>
           normalizeNumeroGuia(g.numeroGuia) ||
@@ -7586,14 +7892,13 @@
   }
 
   function flushGuiasInBackground() {
+    ensureNotifyPermission().catch(() => {});
     flushCloudDataQueue()
       .then((result) => {
         const guiasPending = loadCloudDataQueue().filter((item) =>
           isGuiasCloudAction(item.action)
         ).length;
-        if (result?.sent > 0 && guiasPending === 0) {
-          toast("Guías enviadas al servidor");
-        }
+        // flushCloudDataQueue ya notifica si quedaron 0 pendientes.
         if ((result?.sent || 0) > 0 && getPage() === "vinculo") {
           refreshVinGuiasFeed({ force: true }).catch(() => {});
         } else if (guiasPending > 0 && navigator.onLine) {
@@ -7602,17 +7907,27 @@
               isGuiasCloudAction(item.action) &&
               (item.attempts || 0) >= MAX_CLOUD_QUEUE_ATTEMPTS
           );
-          toast(
+          notifyUser(
+            "Q Berries · Pendiente",
             stuck
               ? "Guías con error · revise internet y guarde de nuevo"
-              : "Guías pendientes · se reintentará solo"
+              : "Guías pendientes · se reintentará solo",
+            { tag: "qb-guias-pending" }
           );
         } else if (!navigator.onLine) {
-          toast("Sin internet · guías pendientes de subir");
+          notifyUser(
+            "Q Berries · Offline",
+            "Sin internet · guías pendientes de subir",
+            { tag: "qb-guias-offline" }
+          );
         }
       })
       .catch(() => {
-        toast("No se pudo subir guías · quedan pendientes");
+        notifyUser(
+          "Q Berries · Pendiente",
+          "No se pudo subir guías · quedan pendientes",
+          { tag: "qb-guias-pending" }
+        );
       });
   }
 
@@ -7836,7 +8151,7 @@
 
     const id = state.identity || getIdentity();
     if (!id?.dni || !hasQrLogin()) {
-      toast("Escanee su carnet para continuar");
+      toast("Inicie sesión para continuar");
       if (getPage() !== "scan") goTo("scan");
       return;
     }
@@ -8224,10 +8539,14 @@
     );
   }
 
-  /** Quita un lote erróneo de finalizados, historial y borradores. */
-  function purgeHarvestLoteRecord(tipo, loteKey) {
+  /**
+   * Quita un lote erróneo de finalizados, historial y borradores.
+   * skipSave: no llamar saveHarvest aquí (evita pisar un cambio de lote en curso).
+   */
+  function purgeHarvestLoteRecord(tipo, loteKey, opts = {}) {
     if (!loteKey) return false;
     const tipoKey = normalizeHarvestType(tipo);
+    const skipSave = !!opts.skipSave;
     let changed = false;
 
     const nextFinished = loadFinishedHarvestLotes().filter((item) => {
@@ -8261,7 +8580,13 @@
       delete bucket.loteDrafts[draftKey];
       changed = true;
     }
-    if (changed) saveHarvest();
+    // También limpia clave legada solo-número (ej. "75") si venía de borradores viejos.
+    const loteOnly = String(opts.loteOnly || "").trim().toUpperCase();
+    if (loteOnly && loteOnly !== draftKey && bucket.loteDrafts?.[loteOnly]) {
+      delete bucket.loteDrafts[loteOnly];
+      changed = true;
+    }
+    if (changed && !skipSave) saveHarvest();
     return changed;
   }
 
@@ -10054,18 +10379,41 @@
           state.harvest.tipo
         )} hoy · elija otro`
       );
-      return;
+      return { ok: false, reason: "blocked" };
     }
-    const lote = findLote(value);
+    const lote = resolveLoteRef(value);
+    if (!lote) {
+      return { ok: false, reason: "missing" };
+    }
     const tipoKey = normalizeHarvestType(state.harvest.tipo);
+    syncHarvestWorkersFromDom();
     syncCurrentHarvestDraft();
     const bucket = harvestTypeBucket(tipoKey);
     const prevKey = harvestLoteDraftKey(bucket.lote, bucket.codLote);
-    const nextKey = harvestLoteDraftKey(lote?.lote, lote?.codLote);
-    if (prevKey && nextKey && prevKey === nextKey) return;
+    const found = findHarvestLoteSavedDraft(bucket, lote, value);
+    const nextKey =
+      found.key || harvestLoteDraftKey(lote.lote, lote.codLote);
+    const sameLote =
+      prevKey &&
+      nextKey &&
+      prevKey === nextKey &&
+      String(bucket.codLote || "").toUpperCase() ===
+        String(lote.codLote || "").toUpperCase();
+
+    // Mismo lote: igual refresca módulo / turno / variedad desde catálogo.
+    if (sameLote) {
+      applyHarvestLoteDraft(bucket, lote, {
+        ...cloneHarvestLoteSlice(bucket),
+        workers: bucket.workers || [],
+      });
+      attachCurrentHarvestDraft();
+      saveHarvest();
+      renderHarvest();
+      return { ok: true, same: true, lote };
+    }
 
     const currentWorkers = (bucket.workers || []).map(normalizeHarvestWorker);
-    const saved = nextKey ? bucket.loteDrafts?.[nextKey] : null;
+    const saved = found.draft;
     const savedHasWorkers = (saved?.workers || []).length > 0;
     const carryWorkers = currentWorkers.length > 0 && !savedHasWorkers;
 
@@ -10073,32 +10421,98 @@
       stashActiveHarvestLoteDraft(bucket);
     }
 
+    const prevLoteNum = String(bucket.lote || "").trim();
+
     if (carryWorkers) {
       applyHarvestLoteDraft(bucket, lote, {
-        lote: lote?.lote || "",
-        codLote: lote?.codLote || "",
-        modulo: lote?.modulo || "",
-        turno: lote?.turno || "",
-        variedad: lote?.variedad || "",
+        lote: lote.lote || "",
+        codLote: lote.codLote || "",
+        modulo: lote.modulo || "",
+        turno: lote.turno || "",
+        variedad: lote.variedad || "",
         workers: currentWorkers,
       });
-      if (prevKey && prevKey !== nextKey) {
-        purgeHarvestLoteRecord(tipoKey, prevKey);
-        delete bucket.loteDrafts[prevKey];
-      }
-      if (nextKey) {
-        bucket.loteDrafts[nextKey] = cloneHarvestLoteSlice(bucket);
-      }
     } else {
       applyHarvestLoteDraft(bucket, lote, saved);
     }
 
+    // Primero fija el lote nuevo en state; si purge guarda antes, no debe volver al viejo.
     attachCurrentHarvestDraft();
+
+    if (carryWorkers && prevKey && prevKey !== nextKey) {
+      purgeHarvestLoteRecord(tipoKey, prevKey, {
+        skipSave: true,
+        loteOnly: prevLoteNum,
+      });
+      if (bucket.loteDrafts?.[prevKey]) delete bucket.loteDrafts[prevKey];
+      if (
+        prevLoteNum &&
+        prevLoteNum.toUpperCase() !== prevKey &&
+        bucket.loteDrafts?.[prevLoteNum.toUpperCase()]
+      ) {
+        delete bucket.loteDrafts[prevLoteNum.toUpperCase()];
+      }
+    }
+    if (nextKey) {
+      bucket.loteDrafts[nextKey] = cloneHarvestLoteSlice({
+        lote: state.harvest.lote,
+        codLote: state.harvest.codLote,
+        modulo: state.harvest.modulo,
+        turno: state.harvest.turno,
+        variedad: state.harvest.variedad,
+        workers: state.harvest.workers,
+      });
+    }
+
     clearHarvestWorkerForm();
     saveHarvest();
     renderHarvest();
-    if (carryWorkers) {
-      toast("Lote corregido · trabajadores conservados");
+    return { ok: true, same: false, lote };
+  }
+
+  function forceNameUppercase(el) {
+    if (!el) return;
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    const next = String(el.value || "")
+      .toUpperCase()
+      .replace(/\s+/g, " ");
+    if (el.value !== next) {
+      el.value = next;
+      if (typeof start === "number" && typeof end === "number") {
+        try {
+          el.setSelectionRange(start, end);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+
+  /** Activa el campo de nombre en MAYÚSCULAS cuando el DNI no está en la base. */
+  function unlockHarvestWorkerNameForTyping(dni, { focus = true } = {}) {
+    const key = String(dni || "").replace(/\D/g, "").slice(0, 8);
+    if ($("#harvestWorkerDni")) $("#harvestWorkerDni").value = key;
+    const name = $("#harvestWorkerName");
+    const msg = $("#harvestWorkerMsg");
+    if (name) {
+      name.disabled = false;
+      name.readOnly = false;
+      name.value = "";
+      name.placeholder = "NOMBRE COMPLETO";
+      name.setAttribute("autocapitalize", "characters");
+    }
+    if (msg) {
+      msg.textContent =
+        key.length === 8
+          ? `DNI ${key} · escriba el nombre completo`
+          : "Escriba el nombre completo";
+    }
+    if (focus && name) {
+      setTimeout(() => {
+        name.focus();
+        name.scrollIntoView?.({ block: "center", behavior: "smooth" });
+      }, 120);
     }
   }
 
@@ -10114,11 +10528,17 @@
     const name = $("#harvestWorkerName");
     const msg = $("#harvestWorkerMsg");
     if (name) {
-      name.value = persona?.nombre || "";
       const canType = dni.length === 8 && !persona;
-      name.disabled = !canType;
-      if (canType) name.placeholder = "Escriba el nombre";
-      else name.placeholder = "ACTUALIZADO";
+      if (canType) {
+        if (name.disabled) name.value = "";
+        name.disabled = false;
+        name.placeholder = "NOMBRE COMPLETO";
+        forceNameUppercase(name);
+      } else {
+        name.value = String(persona?.nombre || "").trim().toUpperCase();
+        name.disabled = true;
+        name.placeholder = "ACTUALIZADO";
+      }
     }
     if (msg) {
       if (dni.length && dni.length < 8) {
@@ -10126,7 +10546,7 @@
       } else if (dni.length === 8 && lookupSavedSessionWorker(dni) && !lookupPersona(dni) && !lookupSupervisor(dni)) {
         msg.textContent = "DNI guardado · puede agregarlo a este lote";
       } else if (dni.length === 8 && !persona) {
-        msg.textContent = "Escriba el nombre o toque el ícono de usuarios";
+        msg.textContent = "Escriba el nombre completo en mayúsculas";
       } else {
         msg.textContent = "";
       }
@@ -10290,6 +10710,436 @@
     saveHarvest();
     renderHarvestWorkers();
     return true;
+  }
+
+  /**
+   * Franja de jarras según reloj local del celular (preciso al minuto).
+   * 00:00–12:59 → manana · 13:00–23:59 → tarde
+   */
+  function harvestJarSlotNow(at = new Date()) {
+    const d = at instanceof Date && !Number.isNaN(at.getTime()) ? at : new Date();
+    const hour = d.getHours();
+    return hour < 13 ? "manana" : "tarde";
+  }
+
+  function harvestJarSlotLabel(slot = harvestJarSlotNow()) {
+    return slot === "tarde" ? "TARDE" : "MAÑANA";
+  }
+
+  function paintHarvestJarSlotHint() {
+    /* Franja solo interna: el botón no muestra MAÑANA/TARDE. */
+  }
+
+  function ensureHarvestJarSlotHintTimer() {
+    /* sin UI de franja */
+  }
+
+  /** Suma N jarras al trabajador del lote actual según franja horaria local. */
+  function bumpHarvestWorkerJarByQr(dni, amount = 1) {
+    const key = String(dni || "").replace(/\D/g, "").slice(0, 8);
+    const add = Math.max(0, Math.floor(num(amount)));
+    if (key.length !== 8) return { ok: false, reason: "dni" };
+    if (add < 1) return { ok: false, reason: "qty" };
+    syncHarvestWorkersFromDom();
+    const worker = (state.harvest.workers || []).find((w) => w.dni === key);
+    if (!worker) return { ok: false, reason: "missing", dni: key };
+    const slot = harvestJarSlotNow();
+    const cur = Math.max(0, Math.floor(num(worker[slot])));
+    worker[slot] = cur + add;
+    saveHarvest();
+    renderHarvestWorkers();
+    return {
+      ok: true,
+      worker,
+      slot,
+      label: harvestJarSlotLabel(slot),
+      value: worker[slot],
+      added: add,
+      total: num(worker.manana) + num(worker.tarde),
+    };
+  }
+
+  function paintWorkerQrSessionMsg() {
+    const msg = $("#workerQrMsg");
+    if (!msg) return;
+    const n = Math.max(0, Math.floor(num(state.workerQrSessionCount)));
+    if (n <= 0) {
+      msg.textContent = "Escanee el fotocheck · luego escriba la cantidad";
+      return;
+    }
+    msg.textContent =
+      n === 1 ? "Se escaneó 1 jarra" : `Se escanearon ${n} jarras`;
+  }
+
+  function setWorkerQrQtyVisible(on) {
+    const box = $("#workerQrQtyBox");
+    if (!box) return;
+    box.hidden = !on;
+    if (!on) return;
+    const hint = $("#workerQrQtyHint");
+    const dni = state.workerQrActiveDni;
+    const worker = (state.harvest.workers || []).find((w) => w.dni === dni);
+    if (hint) {
+      hint.textContent = worker
+        ? `${String(worker.nombre || "").trim()} · escriba cuántas jarras`
+        : "Escanee el fotocheck y escriba el total";
+    }
+  }
+
+  /** Solo identifica persona (sin +1). La cantidad va en el input. */
+  function handleWorkerJarCountQr(raw, key) {
+    const msg = $("#workerQrMsg");
+    const scanner = state.workerQrScanner;
+    const dni = extractDni(raw) || String(key || "").replace(/\D/g, "").slice(0, 8);
+    state.lastWorkerQrDni = dni || state.lastWorkerQrDni;
+    state.lastWorkerQrAt = Date.now();
+
+    if (!dni || dni.length !== 8) {
+      if (msg) msg.textContent = "QR leído · sin DNI válido";
+      return;
+    }
+
+    const worker = (state.harvest.workers || []).find((w) => w.dni === dni);
+    if (!worker) {
+      if (msg) msg.textContent = `DNI ${dni} · no está en este lote`;
+      toast(`DNI ${dni} · agréguelo arriba primero`);
+      playScanBeep(false);
+      scanner?.lock?.(1200);
+      return;
+    }
+
+    const nombre = String(worker.nombre || "").trim();
+    const changedPerson =
+      !state.workerQrLastCountDni || state.workerQrLastCountDni !== dni;
+    state.workerQrActiveDni = dni;
+    state.workerQrLastCountDni = dni;
+    state.lastProcessedQR = dni;
+    setWorkerQrQtyVisible(true);
+    paintWorkerQrSessionMsg();
+    const hint = $("#workerQrQtyHint");
+    if (hint) hint.textContent = `${nombre} · escriba cuántas jarras`;
+    if (msg && state.workerQrSessionCount <= 0) {
+      msg.textContent = `${nombre} · listo para sumar`;
+    }
+    if (changedPerson) speakJarCountBot(nombre, state.workerQrSessionCount, true);
+    playScanBeep(true);
+    scanner?.lock?.(900);
+    const input = $("#workerQrQtyInput");
+    if (input) {
+      input.value = "";
+      setTimeout(() => input.focus(), 80);
+    }
+  }
+
+  function addJarCountFromInput() {
+    if (state.workerQrMode !== "count") return;
+    const input = $("#workerQrQtyInput");
+    const qty = Math.max(0, Math.floor(num(input?.value)));
+    const dni = String(state.workerQrActiveDni || "").replace(/\D/g, "");
+    if (dni.length !== 8) {
+      toast("Primero escanee el fotocheck");
+      return;
+    }
+    if (qty < 1) {
+      toast("Escriba cuántas jarras");
+      input?.focus();
+      return;
+    }
+    const result = bumpHarvestWorkerJarByQr(dni, qty);
+    if (!result.ok) {
+      toast(
+        result.reason === "missing"
+          ? "Esa persona no está en este lote"
+          : "No se pudo sumar"
+      );
+      return;
+    }
+    const nombre = String(result.worker.nombre || "").trim();
+    const changedPerson = false;
+    state.workerQrSessionCount =
+      Math.max(0, Math.floor(num(state.workerQrSessionCount))) + qty;
+    const n = state.workerQrSessionCount;
+    paintWorkerQrSessionMsg();
+    const hint = $("#workerQrQtyHint");
+    if (hint) {
+      hint.textContent = `${nombre} · lleva ${result.value} · escriba otra cantidad o escanee otro`;
+    }
+    toast(
+      qty === 1
+        ? `+1 jarra · Van ${n}`
+        : `+${qty} jarras · Van ${n}`
+    );
+    speakJarCountBot(nombre, n, changedPerson);
+    playScanBeep(true);
+    if (input) {
+      input.value = "";
+      input.focus();
+    }
+  }
+
+  /**
+   * Voz del conteo: 1.ª jarra o cambio de fotocheck → nombre completo;
+   * misma persona → solo la cantidad escaneada en esta cámara.
+   */
+  function speakJarCountBot(nombre, sessionCount, sayName) {
+    try {
+      const voice = window.QBVoice;
+      voice?.unlockVoice?.();
+      if (sayName) {
+        if (voice?.speakPersonName) {
+          voice.speakPersonName(nombre, { force: true });
+          return;
+        }
+        if (!window.speechSynthesis) return;
+        const cleaned =
+          voice?.prepareSpeakName?.(nombre) || String(nombre || "").trim();
+        if (!cleaned) return;
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(cleaned);
+        utter.lang = "es-PE";
+        window.speechSynthesis.speak(utter);
+        return;
+      }
+      const qty = Math.max(1, Math.floor(num(sessionCount)));
+      const phrase = String(qty);
+      if (voice?.speak) {
+        voice.speak(phrase, { force: true });
+        return;
+      }
+      if (!window.speechSynthesis) return;
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(phrase);
+      utter.lang = "es-PE";
+      window.speechSynthesis.speak(utter);
+    } catch {
+      /* sin TTS */
+    }
+  }
+
+  /** Voz del celular (vendor/voice.js · offline). */
+  function speakWorkerRegistered(nombre) {
+    try {
+      const voice = window.QBVoice;
+      if (voice?.speakPersonName) {
+        voice.unlockVoice?.();
+        voice.speakPersonName(nombre, { prefix: "Registrado" });
+        return;
+      }
+      if (!window.speechSynthesis) return;
+      const cleaned =
+        voice?.prepareSpeakName?.(nombre) || String(nombre || "").trim();
+      const text = cleaned ? `Registrado ${cleaned}` : "";
+      if (!text) return;
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = "es-PE";
+      utter.rate = 1.02;
+      utter.pitch = 1.05;
+      window.speechSynthesis.speak(utter);
+    } catch {
+      /* sin TTS */
+    }
+  }
+
+  function speakPersonaRepetida() {
+    try {
+      const voice = window.QBVoice;
+      if (voice?.speakRepeated) {
+        voice.unlockVoice?.();
+        voice.speakRepeated();
+        return;
+      }
+      if (!window.speechSynthesis) return;
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance("Persona repetida");
+      utter.lang = "es-PE";
+      window.speechSynthesis.speak(utter);
+    } catch {
+      /* sin TTS */
+    }
+  }
+
+  function getWorkerQrScanner() {
+    if (state.workerQrScanner) return state.workerQrScanner;
+    const Ctor = window.FieldScanner || window.QBFieldScanner;
+    if (!Ctor) return null;
+    state.workerQrScanner = new Ctor();
+    return state.workerQrScanner;
+  }
+
+  function stopWorkerQrCamera() {
+    if (state.workerQrTimer) {
+      clearInterval(state.workerQrTimer);
+      state.workerQrTimer = 0;
+    }
+    const scanner = state.workerQrScanner;
+    if (scanner) {
+      scanner.stop().catch(() => {});
+    }
+    if (state.workerQrStream) {
+      state.workerQrStream.getTracks().forEach((t) => t.stop());
+      state.workerQrStream = null;
+    }
+    const video = $("#workerQrVideo");
+    if (video) {
+      try {
+        video.pause();
+        video.srcObject = null;
+      } catch {
+        /* ignore */
+      }
+    }
+    const overlay = $("#workerQrOverlay");
+    if (overlay) overlay.hidden = true;
+    setWorkerQrQtyVisible(false);
+    state.workerQrBusy = false;
+    state.workerQrActiveDni = "";
+    const qtyInput = $("#workerQrQtyInput");
+    if (qtyInput) qtyInput.value = "";
+  }
+
+  function handleWorkerQrCode(raw, key) {
+    if (state.workerQrMode === "count") {
+      handleWorkerJarCountQr(raw, key);
+      return;
+    }
+
+    const msg = $("#workerQrMsg");
+    const scanner = state.workerQrScanner;
+    const dni = extractDni(raw) || String(key || "").replace(/\D/g, "").slice(0, 8);
+    const now = Date.now();
+    state.lastWorkerQrDni = dni || state.lastWorkerQrDni;
+    state.lastWorkerQrAt = now;
+
+    if (!dni || dni.length !== 8) {
+      if (msg) msg.textContent = "QR leído · sin DNI válido";
+      return;
+    }
+
+    if (isHarvestWorkerInCurrentLote(dni)) {
+      state.lastRepeatQR = dni;
+      if (msg) msg.textContent = "Persona repetida";
+      speakPersonaRepetida();
+      playScanBeep(false);
+      scanner?.lock?.(1600);
+      return;
+    }
+
+    const saved = lookupSavedSessionWorker(dni);
+    const persona = lookupPersona(dni) || lookupSupervisor(dni) || saved;
+    const nombre = String(persona?.nombre || "").trim();
+    if (nombre.length < 3) {
+      if (msg) msg.textContent = `DNI ${dni} · escriba el nombre completo`;
+      toast(`DNI ${dni} · escriba el nombre completo`);
+      playScanBeep(true);
+      stopWorkerQrCamera();
+      unlockHarvestWorkerNameForTyping(dni, { focus: true });
+      return;
+    }
+
+    const fromManual = !lookupPersona(dni) && !lookupSupervisor(dni);
+    scanner?.setBusy?.(true);
+    state.workerQrBusy = true;
+    try {
+      if (!pushHarvestWorker(dni, nombre, { fromManual })) {
+        if (isHarvestWorkerInCurrentLote(dni)) {
+          state.lastRepeatQR = dni;
+          if (msg) msg.textContent = "Persona repetida";
+          speakPersonaRepetida();
+          playScanBeep(false);
+          scanner?.lock?.(1600);
+        } else if (msg) {
+          msg.textContent = "No se pudo agregar";
+        }
+        return;
+      }
+      state.lastProcessedQR = dni;
+      state.lastRepeatQR = "";
+      if (msg) msg.textContent = `Agregado · ${nombre}`;
+      toast(`Agregado · ${nombre}`);
+      speakWorkerRegistered(nombre);
+      playScanBeep(true);
+      scanner?.lock?.(900);
+    } finally {
+      state.workerQrBusy = false;
+      scanner?.setBusy?.(false);
+    }
+  }
+
+  async function startWorkerQrCamera(mode = "add") {
+    const overlay = $("#workerQrOverlay");
+    const video = $("#workerQrVideo");
+    const msg = $("#workerQrMsg");
+    const title = $("#workerQrTitle");
+    const kicker = $("#workerQrKicker");
+    if (!overlay || !video) {
+      toast("Cámara no disponible en esta pantalla");
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      toast("Este celular no permite cámara");
+      return;
+    }
+
+    state.workerQrMode = mode === "count" ? "count" : "add";
+    const counting = state.workerQrMode === "count";
+    if (counting) {
+      state.workerQrSessionCount = 0;
+      state.workerQrLastCountDni = "";
+      state.workerQrActiveDni = "";
+    }
+    paintHarvestJarSlotHint();
+    setWorkerQrQtyVisible(counting);
+
+    if (counting && !(state.harvest.workers || []).length) {
+      toast("Primero agregue trabajadores a este lote");
+      setWorkerQrQtyVisible(false);
+      return;
+    }
+
+    window.QBVoice?.unlockVoice?.();
+    const scanner = getWorkerQrScanner();
+    if (!scanner) {
+      toast("Escáner QR no cargó · recargue la app");
+      return;
+    }
+
+    overlay.hidden = false;
+    hydrateIcons(overlay);
+    if (kicker) kicker.textContent = counting ? "SUMA DE JARRAS" : "CARNET QR";
+    if (title) {
+      title.textContent = counting ? "Contar jarras" : "Escanear trabajador";
+    }
+    if (msg) msg.textContent = "Activando cámara…";
+
+    try {
+      await scanner.start(
+        video,
+        (text, key) => handleWorkerQrCode(text, key),
+        () => {
+          if (msg && !state.workerQrBusy) {
+            msg.textContent = "Espere… procesando";
+          }
+        },
+        { gesture: true }
+      );
+      state.workerQrStream = scanner.stream || null;
+      if (msg) {
+        msg.textContent = counting
+          ? "Escanee el fotocheck · luego escriba la cantidad"
+          : "Apunte al carnet · se agrega solo";
+      }
+      if (counting) {
+        const hint = $("#workerQrQtyHint");
+        if (hint) hint.textContent = "Escanee el fotocheck y escriba el total";
+        const qtyInput = $("#workerQrQtyInput");
+        if (qtyInput) qtyInput.value = "";
+      }
+    } catch {
+      if (msg) msg.textContent = "No se pudo abrir la cámara";
+      toast("Active el permiso de cámara");
+      stopWorkerQrCamera();
+    }
   }
 
   function copyYesterdayWorkers() {
@@ -10501,7 +11351,8 @@
     }
     if (msg) msg.textContent = "";
     $("#harvestWorkerDni")?.focus();
-    toast("Trabajador agregado");
+    toast(`Agregado · ${nombre}`);
+    speakWorkerRegistered(nombre);
   }
 
   function saveManualWorker(e) {
@@ -10526,6 +11377,8 @@
     if ($("#harvestWorkerName")) $("#harvestWorkerName").value = "";
     if ($("#harvestWorkerMsg")) $("#harvestWorkerMsg").textContent = "";
     closeManualWorker();
+    toast(`Agregado · ${nombre}`);
+    speakWorkerRegistered(nombre);
     const identity = state.identity || getIdentity() || {};
     enqueueCloudData(
       "registrarManual",
@@ -10621,7 +11474,62 @@
     clearTimeout(toast._t);
     toast._t = setTimeout(() => {
       el.hidden = true;
-    }, 2200);
+    }, 2800);
+  }
+
+  /** Pide permiso de notificaciones del sistema (una vez, tras login / primer uso). */
+  async function ensureNotifyPermission() {
+    if (typeof Notification === "undefined") return false;
+    if (Notification.permission === "granted") return true;
+    if (Notification.permission === "denied") return false;
+    try {
+      const result = await Notification.requestPermission();
+      return result === "granted";
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Aviso al supervisor: toast en pantalla + notificación del celular
+   * (si dio permiso). Sirve cuando suben pendientes en segundo plano.
+   */
+  function notifyUser(title, body, opts = {}) {
+    const msg = String(body || title || "").trim();
+    if (msg) toast(msg);
+    if (typeof Notification === "undefined") return;
+    if (Notification.permission !== "granted") return;
+    const payload = {
+      type: "SHOW_NOTIFICATION",
+      title: String(title || "Q Berries"),
+      body: msg,
+      tag: String(opts.tag || "qb-upload"),
+      url: String(opts.url || "/registro/"),
+    };
+    try {
+      if (navigator.serviceWorker?.controller) {
+        navigator.serviceWorker.controller.postMessage(payload);
+        return;
+      }
+    } catch {
+      /* fall through */
+    }
+    try {
+      const n = new Notification(payload.title, {
+        body: payload.body,
+        tag: payload.tag,
+        icon: "/assets/icon-192.png",
+      });
+      setTimeout(() => {
+        try {
+          n.close();
+        } catch {
+          /* ignore */
+        }
+      }, 8000);
+    } catch {
+      /* ignore */
+    }
   }
 
   function swalReady() {
@@ -10754,12 +11662,34 @@
     renderDateWidgets(state.session.fecha || todayISO());
   }
 
+  function totalPendingUploads() {
+    return (
+      loadVinculoQueue().length +
+      loadCloudDataQueue().length +
+      loadDriveQueue().length
+    );
+  }
+
+  /** Avisa al pasar de N>0 a 0 pendientes (todo subió bien). */
+  function notifyPendingClearedIfNeeded(pending) {
+    const prev = state.lastPendingTotal;
+    state.lastPendingTotal = pending;
+    if (typeof prev !== "number") return;
+    if (!(prev > 0 && pending === 0)) return;
+    if (!navigator.onLine) return;
+    ensureNotifyPermission().catch(() => {});
+    notifyUser("Q Berries · Listo", "Sin pendientes · todo subió bien", {
+      tag: "qb-pending-cleared",
+    });
+  }
+
   function updateNetworkUI() {
     state.online = navigator.onLine;
     const vinculoPending = loadVinculoQueue().length;
     const cloudPending = loadCloudDataQueue().length;
     const drivePending = loadDriveQueue().length;
     const pending = vinculoPending + cloudPending + drivePending;
+    notifyPendingClearedIfNeeded(pending);
     const onlineLabel = state.online ? "Con internet" : "Sin internet";
     const pendingLabel = `${pending} pendiente${pending === 1 ? "" : "s"}`;
     let label = onlineLabel;
@@ -10768,11 +11698,7 @@
       label = pending ? "Sin internet · pendiente" : "Sin internet";
       mode = "is-offline";
     } else if (pending) {
-      label = canUseCloudApi()
-        ? `Pendiente · ${pending}`
-        : isNativeApp()
-          ? `Pendiente · ${pending} · sin nube`
-        : `Pendiente · ${pending}`;
+      label = `Pendiente · ${pending}`;
       mode = "is-pending";
     } else if (isNativeApp() && state.cloudApi) {
       label = "Con internet · nube OK";
@@ -10894,7 +11820,7 @@
                   type="text"
                   inputmode="numeric"
                   maxlength="${GUIA_NUM_LEN}"
-                  placeholder="000000"
+                  placeholder="0000000"
                   value="${escapeHtml(numVal)}"
                   aria-label="Número de guía"
                   autocomplete="off"
@@ -11412,14 +12338,22 @@
 
     toast("Subiendo…");
     try {
+      await ensureNotifyPermission();
       const result = await flushCloudDataQueue();
-      if (result?.sent > 0 && result.remain === 0) {
-        toast("Guías subidas al servidor");
-      } else if (result?.remain > 0) {
-        toast("Pendiente de subir · se reintentará solo");
+      // Si quedan 0 pendientes totales, updateNetworkUI ya notificó "todo subió bien".
+      if ((result?.remain || 0) > 0) {
+        notifyUser(
+          "Q Berries · Pendiente",
+          "Pendiente de subir · se reintentará solo",
+          { tag: "qb-guias-pending" }
+        );
       }
     } catch {
-      toast("Guardado en el celular · pendiente hasta tener internet");
+      notifyUser(
+        "Q Berries · Offline",
+        "Guardado en el celular · pendiente hasta tener internet",
+        { tag: "qb-guias-offline" }
+      );
     } finally {
       state.savingGuias = false;
     }
@@ -11439,17 +12373,215 @@
   }
 
   async function verifyPinRemote(pin, dni) {
+    // Directo a Code.gs (sin Netlify / sin API_TOKEN).
+    if (scriptSupervisoresUrl()) {
+      const data = await postSupervisoresToAppsScript("verificarAcceso", {
+        dni,
+        pin,
+      });
+      return {
+        ok: data.ok === true,
+        error: data.error || data.message,
+        token: data.ok === true ? makeDirectAuthToken(dni) : "",
+        mustChange: !!data.mustChange,
+        firstLogin: !!data.firstLogin,
+      };
+    }
     const res = await fetch(API.login, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pin, dni }),
+      body: JSON.stringify({ action: "login", pin, dni }),
     });
     const data = await res.json().catch(() => ({}));
     return {
       ok: res.ok && data.ok === true,
-      error: data.error,
+      error:
+        data.error ||
+        data.message ||
+        "Falta QB_SCRIPT.SUPERVISORES en api-config.js",
+      token: String(data.token || ""),
+      mustChange: !!data.mustChange,
+      firstLogin: !!data.firstLogin,
+    };
+  }
+
+  async function setPasswordRemote(dni, pin, currentPin, token) {
+    if (scriptSupervisoresUrl()) {
+      const data = await postSupervisoresToAppsScript("setPassword", {
+        dni,
+        pin,
+        currentPin: currentPin || "",
+      });
+      return {
+        ok: data.ok === true,
+        error: data.error || data.message,
+        token: data.ok === true ? makeDirectAuthToken(dni) : "",
+      };
+    }
+    const res = await fetch(API.login, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "setPassword",
+        dni,
+        pin,
+        currentPin: currentPin || "",
+        token: token || authenticatedToken(),
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    return {
+      ok: res.ok && data.ok === true,
+      error: data.error || data.message,
       token: String(data.token || ""),
     };
+  }
+
+  function showChangePassScreen(identity, opts = {}) {
+    // Solo tras login válido con mustChange (nunca en arranque).
+    if (!identity?.dni || !opts.token) {
+      showSecurityLogin("Inicie sesión primero", { force: true });
+      return;
+    }
+    stopCamera();
+    state.pendingIdentity = identity;
+    state.pendingLoginToken = String(opts.token || "");
+    state.pendingLoginPin = String(opts.currentPin || "");
+    hideAllScreens();
+    const login = $("#securityScreen");
+    if (login) login.hidden = true;
+    const screen = $("#changePassScreen");
+    if (screen) {
+      screen.hidden = false;
+      screen.classList.remove("is-busy");
+    }
+    const title = $("#changePassTitle");
+    if (title) title.textContent = "Crear contraseña";
+    const copy = $("#changePassCopy");
+    if (copy) {
+      copy.textContent = identity?.nombre
+        ? `${identity.nombre} · DNI ${identity.dni}`
+        : "Por seguridad cree una contraseña personal";
+    }
+    setAuthMsg(
+      $("#changePassMsg"),
+      "Elija una contraseña distinta a su DNI (mín. 6)",
+      "info"
+    );
+    if ($("#changePassNew")) $("#changePassNew").value = "";
+    if ($("#changePassConfirm")) $("#changePassConfirm").value = "";
+    hydrateIcons(screen);
+    updateNetworkUI();
+    setTimeout(() => $("#changePassNew")?.focus(), 80);
+  }
+
+  async function submitChangePassword() {
+    if (state.unlocking) return;
+    const identity = state.pendingIdentity || getIdentity();
+    const dni = String(identity?.dni || "").replace(/\D/g, "");
+    const nuevo = String($("#changePassNew")?.value || "").trim();
+    const confirm = String($("#changePassConfirm")?.value || "").trim();
+    const msg = $("#changePassMsg");
+    if (!dni) {
+      lock();
+      return;
+    }
+    if (nuevo.length < 6) {
+      setAuthMsg(msg, "La contraseña debe tener al menos 6 caracteres", "error");
+      return;
+    }
+    if (nuevo === dni) {
+      setAuthMsg(msg, "No use su DNI como contraseña", "error");
+      return;
+    }
+    if (nuevo !== confirm) {
+      setAuthMsg(msg, "Las contraseñas no coinciden", "error");
+      return;
+    }
+    if (!navigator.onLine) {
+      setAuthMsg(msg, "Se requiere internet para guardar la contraseña", "error");
+      return;
+    }
+    state.unlocking = true;
+    setAuthMsg(msg, "Espere, guardando contraseña…", "info");
+    const btn = $("#btnChangePass");
+    const screen = $("#changePassScreen");
+    if (screen) screen.classList.add("is-busy");
+    setBtnLoading(btn, true, "Espere…");
+    try {
+      const result = await setPasswordRemote(
+        dni,
+        nuevo,
+        state.pendingLoginPin || dni,
+        state.pendingLoginToken || authenticatedToken()
+      );
+      if (!result.ok || !result.token) {
+        setAuthMsg(msg, result.error || "No se pudo guardar la contraseña", "error");
+        return;
+      }
+      state.pendingLoginPin = "";
+      state.pendingLoginToken = "";
+      setAuthMsg(msg, "Espere, abriendo sesión…", "info");
+      await afterQrLogin(identity, result.token);
+      toast("Contraseña guardada · sesión iniciada");
+    } catch {
+      setAuthMsg(msg, "No se pudo guardar. Revise su conexión", "error");
+    } finally {
+      state.unlocking = false;
+      if (screen) screen.classList.remove("is-busy");
+      setBtnLoading(btn, false);
+    }
+  }
+
+  function forceVersionReload() {
+    try {
+      sessionStorage.setItem(VERSION_CHECK_KEY, APP_VERSION);
+    } catch {
+      /* ignore */
+    }
+    clearAuthenticatedSession();
+    setIdentity(null);
+    state.pendingIdentity = null;
+    state.pendingLoginPin = "";
+    state.pendingLoginToken = "";
+    const url = `${location.pathname}${location.search || ""}`.replace(
+      /([?&])_v=\d+/g,
+      ""
+    );
+    const sep = url.includes("?") ? "&" : "?";
+    location.replace(`${url}${sep}_v=${Date.now()}`);
+  }
+
+  function showVersionModal(remoteVersion) {
+    const modal = $("#versionModal");
+    if (!modal) {
+      forceVersionReload();
+      return;
+    }
+    const copy = $("#versionModalCopy");
+    if (copy) {
+      copy.textContent =
+        `Hay una actualización de Guías en campo (${remoteVersion || "nueva"}). ` +
+        "Se cerrará la sesión para cargar la versión nueva. La cola de guías pendientes se conserva.";
+    }
+    modal.hidden = false;
+    document.body.classList.add("version-modal-open");
+  }
+
+  async function checkCloudVersion() {
+    if (!navigator.onLine) return;
+    try {
+      const res = await fetch(`/version.json?_=${Date.now()}`, {
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => ({}));
+      const remote = String(data.version || data.appVersion || "").trim();
+      if (!remote || remote === APP_VERSION) return;
+      showVersionModal(remote);
+    } catch {
+      /* ignore offline / parse */
+    }
   }
 
   async function detectNetlify(timeoutMs) {
@@ -11500,38 +12632,47 @@
       return;
     }
     if (!password) {
-      const m = $("#pinMsg");
-      if (m) m.textContent = "Ingrese la contraseña";
+      setAuthMsg($("#pinMsg"), "Ingrese la contraseña", "error");
       return;
     }
     state.unlocking = true;
     const msg = $("#pinMsg");
-    if (msg) msg.textContent = "Verificando…";
+    setAuthMsg(msg, "", "");
     const btn = $("#btnLogin");
-    const lock = $("#lockScreen");
-    if (lock) lock.classList.add("is-busy");
-    setBtnLoading(btn, true, "Verificando…");
+    const card = $("#authCard") || $("#securityScreen");
+    if (card) card.classList.add("is-busy");
+    setBtnLoading(btn, true, "Espere…");
     try {
       if (!navigator.onLine) {
-        if (msg) msg.textContent = "Necesita internet para validar el primer acceso";
+        setAuthMsg(msg, "Se requiere internet para iniciar sesión", "error");
         return;
       }
       const result = await verifyPinRemote(password, identity.dni);
       if (result.ok && result.token) {
+        if (result.mustChange) {
+          showChangePassScreen(identity, {
+            token: result.token,
+            currentPin: password,
+          });
+          toast("Por seguridad, cree su contraseña");
+          return;
+        }
+        setBtnLoading(btn, true, "Espere…");
         await afterQrLogin(identity, result.token);
-        toast("Identidad confirmada");
+        toast("Sesión iniciada");
+        ensureNotifyPermission().catch(() => {});
       } else {
-        if (msg) msg.textContent = result.error || "Contraseña incorrecta";
+        setAuthMsg(msg, result.error || "Contraseña incorrecta", "error");
         if ($("#loginPass")) {
           $("#loginPass").value = "";
           $("#loginPass").focus();
         }
       }
     } catch {
-      if (msg) msg.textContent = "No se pudo validar. Revise su conexión";
+      setAuthMsg(msg, "No se pudo validar. Revise su conexión", "error");
     } finally {
       state.unlocking = false;
-      if (lock) lock.classList.remove("is-busy");
+      if (card) card.classList.remove("is-busy");
       setBtnLoading(btn, false);
     }
   }
@@ -11833,6 +12974,31 @@
       openExportPreview(snapshot, { saved: isSnapshotSaved(snapshot) });
     });
     on("#btnCopyYesterdayWorkers", "click", copyYesterdayWorkers);
+    on("#btnScanWorkerQr", "click", () => startWorkerQrCamera("add"));
+    on("#btnScanJarCountQr", "click", () => startWorkerQrCamera("count"));
+    on("#btnCloseWorkerQr", "click", () => stopWorkerQrCamera());
+    on("#btnStopWorkerQr", "click", () => stopWorkerQrCamera());
+    on("#btnWorkerQrQtyAdd", "click", () => addJarCountFromInput());
+    on("#workerQrQtyInput", "keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        addJarCountFromInput();
+      }
+    });
+    ensureHarvestJarSlotHintTimer();
+    on("#workerQrOverlay", "click", (e) => {
+      if (e.target?.id === "workerQrOverlay") stopWorkerQrCamera();
+    });
+    try {
+      if (window.speechSynthesis) {
+        window.speechSynthesis.getVoices?.();
+        window.speechSynthesis.addEventListener?.("voiceschanged", () => {
+          window.speechSynthesis.getVoices?.();
+        });
+      }
+    } catch {
+      /* ignore */
+    }
     on("#harvestScreen", "click", (e) => {
       if (!e.target?.closest?.(".harvest-copy-wrap")) hideHarvestCopyEmptyTip();
     });
@@ -11994,6 +13160,12 @@
         .slice(0, 8);
     });
     on("#harvestWorkerDni", "input", previewHarvestWorker);
+    on("#harvestWorkerName", "input", () => {
+      forceNameUppercase($("#harvestWorkerName"));
+    });
+    on("#manualWorkerName", "input", () => {
+      forceNameUppercase($("#manualWorkerName"));
+    });
     on("#harvestTableSearch", "input", onHarvestTableSearchInput);
     on("#harvestTableSearch", "keydown", onHarvestTableSearchKeydown);
     on("#harvestWorkerForm", "submit", (e) => {
@@ -12276,15 +13448,28 @@
       closeModal();
       fn?.();
     });
+    on("#loginDni", "input", (e) => {
+      const el = e.target;
+      const clean = String(el.value || "").replace(/\D/g, "").slice(0, 8);
+      if (el.value !== clean) el.value = clean;
+      setAuthMsg($("#pinMsg"), "", "");
+    });
     on("#loginForm", "submit", (e) => {
       e.preventDefault();
-      attemptLogin($("#loginPass")?.value);
+      submitLoginForm();
     });
     on("#btnCancelLogin", "click", () => {
       state.pendingIdentity = null;
+      state.pendingLoginToken = "";
+      state.pendingLoginPin = "";
       setIdentity(null);
-      showSecurityLogin("Escanee otro carnet", { force: true });
+      showSecurityLogin("", { force: true });
     });
+    on("#changePassForm", "submit", (e) => {
+      e.preventDefault();
+      submitChangePassword();
+    });
+    on("#btnVersionReload", "click", () => forceVersionReload());
   }
 
   function bind() {
@@ -12425,6 +13610,10 @@
         if (document.visibilityState !== "visible" || !navigator.onLine) return;
         flushPendingUploadsOnReconnect();
         updateNetworkUI();
+        checkCloudVersion().catch(() => {});
+      });
+      window.addEventListener("online", () => {
+        checkCloudVersion().catch(() => {});
       });
     }
 
@@ -12501,6 +13690,13 @@
       // Pantalla YA (no dejar blanco mientras carga datos)
       restoreIdentityFromVinculo_();
       updateNetworkUI();
+      {
+        const changeBoot = $("#changePassScreen");
+        if (changeBoot) {
+          changeBoot.hidden = true;
+          changeBoot.classList.remove("is-busy");
+        }
+      }
       if (hasQrLogin()) {
         sessionStorage.setItem(SESSION_KEY, "1");
         showMainFlow();
@@ -12521,6 +13717,7 @@
       if (actionLoaderMsg) hideAppLoader();
       else hideAppLoader(true);
       setInterval(updateClock, 30000);
+      checkCloudVersion().catch(() => {});
 
       // Datos en segundo plano (no bloquean UI)
       if (navigator.onLine) {
@@ -12550,8 +13747,8 @@
           if (el && getPage() === "scan" && !SESSION_FORM_ENABLED) {
             setInlineLoading(el, false);
             el.textContent = navigator.onLine
-              ? "Listo para escanear · solo Supervisores de Cosecha"
-              : "Listo para escanear · sin internet";
+              ? "Solo supervisores enrolados"
+              : "Sin internet · listado local";
             }
             updateNetworkUI();
           })
@@ -12559,7 +13756,7 @@
           const el = $("#trabCount");
           if (el && getPage() === "scan") {
             setInlineLoading(el, false);
-            el.textContent = "Listo para escanear";
+            el.textContent = "Solo supervisores enrolados";
           }
         });
         loadPersonas()

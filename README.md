@@ -19,8 +19,10 @@ Supervisores/
 ## Acceso (como app real)
 
 1. Escanea el carnet QR (solo Supervisores de Cosecha).
-2. Ingresa la contraseña personal (validada en Netlify, no en el celular).
-3. La sesión queda en ese dispositivo hasta **Cerrar sesión**.
+2. Ingresa la contraseña: **primera vez = DNI**; luego la app pide cambiarla.
+3. La nueva clave se guarda **cifrada (SHA-256)** en la hoja `ACCESO-SUPERVISORES` de Google (`Code.gs`).
+4. Si hay **nueva versión** en la nube, aparece un aviso y se cierra la sesión para actualizar.
+5. La sesión queda en ese dispositivo hasta **Cerrar sesión**.
 
 ## Variables de entorno (Netlify)
 

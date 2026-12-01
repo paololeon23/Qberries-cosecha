@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
@@ -7,21 +7,23 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <meta name="description" content="Acceso de supervisores QBerries mediante carnet QR" />
+  <meta name="description" content="Acceso de supervisores QBerries · Guías en campo" />
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" href="/assets/icon-192.png" type="image/png" sizes="192x192" />
   <link rel="apple-touch-icon" href="/assets/icon-192.png" sizes="192x192" />
-  <title>QBerries · Acceso</title>
+  <title>QBerries · Guías en campo</title>
   <script>
     (function(){try{var w=window.innerWidth||0;if(w<=1024)return;var t=Number(navigator.maxTouchPoints||0);var coarse=window.matchMedia("(pointer: coarse)").matches;if((t>0||coarse)&&Math.max(w,window.innerHeight||0)<=1366)return;var ua=navigator.userAgent||"";if(/iPhone|iPod|iPad|Android|Tablet/i.test(ua))return;if(navigator.platform==="MacIntel"&&t>1)return;document.documentElement.classList.add("is-computer");}catch(e){}})();
   </script>
   <link rel="prefetch" href="/registro/" />
-  <link rel="stylesheet" href="/styles.css?v=427" />
-  <script src="/vendor/sweetalert2.all.min.js?v=427" defer></script>
-  <script src="/vendor/jsQR.min.js?v=427" defer></script>
-  <script src="/icons.js?v=427" defer></script>
-  <script src="/api-config.js?v=427" defer></script>
-  <script src="/app.js?v=427" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=515" />
+  <script src="/vendor/sweetalert2.all.min.js?v=515" defer></script>
+  <script src="/vendor/jsQR.min.js?v=515" defer></script>
+  <script src="/vendor/scanner.js?v=515" defer></script>
+  <script src="/vendor/voice.js?v=515" defer></script>
+  <script src="/icons.js?v=515" defer></script>
+  <script src="/api-config.js?v=515" defer></script>
+  <script src="/app.js?v=515" defer></script>
 </head>
 <body data-page="scan" class="app-booting">
   <div class="computer-block" id="computerBlock" role="alertdialog">
@@ -38,84 +40,96 @@
         <span class="status-text">Con internet</span>
       </span>
 
-      <div class="lock-screen" id="lockScreen" hidden>
-        <div class="lock-badge" id="netBadgeLock"></div>
-        <img class="lock-logo" src="/assets/logo-qberries.png" alt="QBerries" />
-        <span class="auth-step">SEGUNDO PASO</span>
-        <h1 id="loginTitle">Confirme su identidad</h1>
-        <p id="loginCopy">Escanee primero su carnet QR</p>
-        <form class="login-form" id="loginForm" autocomplete="off" hidden>
-          <div class="input-ico">
-            <span data-icon="lock" class="field-ico"></span>
-            <input id="loginPass" type="password" name="password" placeholder="Contraseña personal" autocomplete="current-password" inputmode="numeric" maxlength="20" />
+      <div class="auth-login-screen change-pass-screen" id="changePassScreen" hidden>
+        <div class="auth-card">
+          <img class="auth-card-logo" src="/assets/logo-qberries.png" alt="QBerries" />
+          <p class="auth-card-brand">Q BERRIES · GUÍAS EN CAMPO</p>
+          <h1 id="changePassTitle">Crear contraseña</h1>
+          <p class="auth-card-step" id="changePassCopy">Por seguridad cree una contraseña personal</p>
+          <form class="auth-form" id="changePassForm" autocomplete="off">
+            <label class="auth-label" for="changePassNew">Nueva contraseña</label>
+            <input id="changePassNew" class="auth-input" type="password" name="new-password" placeholder="Mínimo 6 caracteres" autocomplete="new-password" inputmode="numeric" maxlength="20" />
+            <label class="auth-label" for="changePassConfirm">Confirmar contraseña</label>
+            <input id="changePassConfirm" class="auth-input" type="password" name="confirm-password" placeholder="Repita la contraseña" autocomplete="new-password" inputmode="numeric" maxlength="20" />
+            <button type="submit" class="btn btn-auth btn-block" id="btnChangePass">Guardar e ingresar</button>
+          </form>
+          <div class="auth-wait" id="changePassWait" aria-live="polite">
+            <span class="auth-wait-spinner" aria-hidden="true"></span>
+            <span>Espere, guardando…</span>
           </div>
-          <button type="submit" class="btn btn-primary btn-block btn-lg" id="btnLogin">
-            <span data-icon="shield"></span> Confirmar acceso
-          </button>
-          <button type="button" class="auth-cancel" id="btnCancelLogin">Escanear otro carnet</button>
-        </form>
-        <p class="pin-msg" id="pinMsg"></p>
-        <p class="pin-hint" id="pinHint">Ingrese su contraseña personal</p>
+          <p class="pin-msg" id="changePassMsg"></p>
+          <p class="auth-hint">No use su DNI. La contraseña se guarda cifrada; no es legible en la empresa.</p>
+        </div>
       </div>
 
-      <main class="security-screen" id="securityScreen">
-        <div class="hero-head">
-          <div class="hero-head-left">
-            <img class="hero-logo" src="/assets/logo-qberries.png" alt="QBerries" />
-            <div class="hero-head-copy">
-              <span class="hero-brand">Q BERRIES</span>
-              <h1>Escanear carnet</h1>
-              <p>Solo Supervisores de Cosecha</p>
+      <div class="version-modal" id="versionModal" hidden role="alertdialog" aria-modal="true" aria-labelledby="versionModalTitle">
+        <div class="version-modal-card">
+          <img src="/assets/logo-qberries.png" alt="QBerries" />
+          <h2 id="versionModalTitle">Nueva versión disponible</h2>
+          <p id="versionModalCopy">Hay una actualización de Guías en campo. Se cerrará la sesión para cargar la versión nueva.</p>
+          <button type="button" class="btn btn-primary btn-block" id="btnVersionReload">Actualizar ahora</button>
+        </div>
+      </div>
+
+      <main class="security-screen auth-login-screen" id="securityScreen">
+        <div class="auth-card" id="authCard">
+          <img class="auth-card-logo" src="/assets/logo-qberries.png" alt="QBerries" />
+          <p class="auth-card-brand">Q BERRIES · GUÍAS EN CAMPO</p>
+          <h1 id="loginTitle">Iniciar sesión</h1>
+          <p class="auth-card-step" id="loginStepLabel">Ingrese su usuario y contraseña</p>
+
+          <form class="auth-form" id="loginForm" autocomplete="off">
+            <label class="auth-label" for="loginDni">Usuario (DNI)</label>
+            <input id="loginDni" class="auth-input" type="text" name="dni" inputmode="numeric" pattern="[0-9]*" maxlength="8" placeholder="Ej. 70839380" autocomplete="username" />
+            <label class="auth-label" for="loginPass">Contraseña</label>
+            <input id="loginPass" class="auth-input" type="password" name="password" placeholder="Contraseña" autocomplete="current-password" inputmode="numeric" maxlength="20" />
+            <button type="submit" class="btn btn-auth btn-block" id="btnLogin">Iniciar sesión</button>
+            <p class="pin-msg" id="pinMsg"></p>
+            <p class="pin-msg" id="secMsg" hidden></p>
+            <p class="auth-hint" id="pinHint">Primer ingreso: use su DNI como contraseña. Por seguridad luego la cambiará.</p>
+            <p class="muted small auth-status" id="trabCount">Solo supervisores enrolados</p>
+            <button type="button" class="auth-admin-link" id="btnOpenUserAdmin">Administrar usuarios</button>
+          </form>
+
+          <button type="button" class="hero-logout auth-logout" id="btnSecBack" hidden>Cerrar sesión</button>
+        </div>
+
+        <div class="user-admin-modal" id="userAdminModal" hidden role="dialog" aria-modal="true" aria-labelledby="userAdminTitle">
+          <div class="user-admin-card">
+            <button type="button" class="user-admin-close" id="btnCloseUserAdmin" aria-label="Cerrar">×</button>
+            <h2 id="userAdminTitle">Usuarios · supervisores</h2>
+            <p class="user-admin-copy">Active o desactive el alta libre y registre DNI + nombre.</p>
+
+            <label class="auth-label" for="adminPinInput">PIN administrador</label>
+            <input id="adminPinInput" class="auth-input" type="password" maxlength="32" placeholder="ADMIN_PIN del script" autocomplete="off" />
+
+            <div class="user-admin-toggle-row">
+              <div>
+                <strong>Creación de usuarios</strong>
+                <p class="muted small" id="creacionEstadoLabel">Consultando…</p>
+              </div>
+              <button type="button" class="btn btn-block user-admin-toggle" id="btnToggleCreacion">—</button>
             </div>
-          </div>
-          <div class="hero-aside">
-            <div class="hero-status">
-              <span class="net-badge is-online" data-net-online>
-                <span class="status-dot"></span>
-                <span class="net-online-text">Con internet</span>
-              </span>
-              <span class="net-badge is-queue" data-net-pending>
-                <span data-icon="upload"></span>
-                <span class="net-pending-text">0 pendientes</span>
-              </span>
-            </div>
-            <button type="button" class="hero-logout" id="btnSecBack" hidden>Cerrar sesión</button>
+
+            <hr class="user-admin-sep" />
+
+            <label class="auth-label" for="newUserDni">DNI del supervisor</label>
+            <input id="newUserDni" class="auth-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="8" placeholder="8 dígitos" autocomplete="off" />
+            <label class="auth-label" for="newUserNombre">Nombre completo</label>
+            <input id="newUserNombre" class="auth-input" type="text" maxlength="80" placeholder="Apellidos y nombres" autocomplete="off" />
+            <button type="button" class="btn btn-auth btn-block" id="btnCrearUsuario">Registrar usuario</button>
+            <p class="pin-msg" id="userAdminMsg"></p>
+            <p class="auth-hint">El alta guarda DNI y nombre en ACCESO-SUPERVISORES. Primer ingreso: contraseña = DNI.</p>
           </div>
         </div>
 
-        <div class="sec-card">
-          <p class="muted small" id="trabCount">Listo para escanear</p>
-          <div class="qr-frame" id="qrFrame">
-            <video id="qrVideo" playsinline muted></video>
-            <canvas id="qrCanvas" hidden></canvas>
-            <div class="qr-overlay" id="qrOverlay">
-              <span data-icon="scan"></span>
-              <p id="qrOverlayText">Toque para activar la cámara</p>
-            </div>
-          </div>
-          <div class="sec-found" id="secFound" hidden>
-            <strong id="secNombre">—</strong>
-            <span id="secCargo">—</span>
-          </div>
-          <div class="sec-actions">
-            <button type="button" class="btn btn-primary btn-block" id="btnStartCam">
-              <span data-icon="scan"></span> Activar cámara QR
-            </button>
-            <button type="button" class="btn btn-block" id="btnStopCam" hidden>Detener cámara</button>
-          </div>
-          <p class="sec-msg" id="secMsg"></p>
-        </div>
-
-        <aside class="app-info" aria-label="Información de la app">
-          <div class="app-info-head">
-            <div class="app-info-avatar" data-icon="user"></div>
-            <div class="app-info-title">
-              <strong>QBerries · Supervisores</strong>
-              <p>Escanee su carnet · datos seguros en la empresa</p>
-              <p class="app-info-help">Si aún no está registrado o tiene alguna duda, comuníquese con Operaciones.</p>
-            </div>
-          </div>
-        </aside>
+        <!-- Elementos mínimos para no romper app.js (siempre ocultos · sin UI) -->
+        <video id="qrVideo" playsinline muted hidden></video>
+        <canvas id="qrCanvas" hidden></canvas>
+        <div id="qrFrame" hidden></div>
+        <div id="qrOverlay" hidden></div>
+        <div id="secFound" hidden></div>
+        <div id="lockScreen" hidden></div>
       </main>
 
       <div class="toast" id="toast" hidden></div>

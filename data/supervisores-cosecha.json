@@ -1,17 +1,31 @@
 {
   "tipo": "supervisores",
-  "uso": "Solo login QR. NO van en trabajadores.json.",
-  "comoAgregar": "Pegar en byDni un DNI de 8 digitos con nombre y cargo SUPERVISOR DE COSECHA. No mezclar con trabajadores.",
+  "uso": "Lista local de supervisores autorizados (cache PWA). Backup y trabajo sin internet. NO van en trabajadores.json.",
+  "comoAgregar": "Pegar en byDni un DNI de 8 digitos con nombre y cargo SUPERVISOR DE COSECHA. Alta/baja definitiva irá en el sistema web; este JSON es respaldo offline.",
   "source": "Reporte_Horas + altas manuales",
   "filtro": {
     "macroPartida": "COSTO DE COSECHA",
     "actividad": "SUPERVISOR DE COSECHA"
   },
-  "count": 82,
-  "updatedAt": "2026-09-30T19:52:00.000Z",
+  "count": 85,
+  "updatedAt": "2026-12-01T18:13:12.000Z",
   "byDni": {
+    "12345678": {
+      "nombre": "PRUEBA ALZA",
+      "cargo": "SUPERVISOR DE COSECHA",
+      "celular": "",
+      "supervisorGlobal": "",
+      "encargadoDni": ""
+    },
     "18851808": {
       "nombre": "AGUIRRE NORIEGA MARCO ANTONIO",
+      "cargo": "SUPERVISOR DE COSECHA",
+      "celular": "",
+      "supervisorGlobal": "VERDE PINILLOS LUIS PABLITO",
+      "encargadoDni": "77795510"
+    },
+    "19085520": {
+      "nombre": "RODRIGUEZ GUTIERREZ SANTOS RUBEN",
       "cargo": "SUPERVISOR DE COSECHA",
       "celular": "",
       "supervisorGlobal": "VERDE PINILLOS LUIS PABLITO",
@@ -58,6 +72,13 @@
       "celular": "",
       "supervisorGlobal": "VERDE PINILLOS LUIS PABLITO",
       "encargadoDni": "77795510"
+    },
+    "44456891": {
+      "nombre": "PONCE RUIZ FERNANDO",
+      "cargo": "SUPERVISOR DE COSECHA",
+      "celular": "",
+      "supervisorGlobal": "",
+      "encargadoDni": ""
     },
     "44917671": {
       "nombre": "CHILON BARRERA JOSE ELMER",
@@ -346,6 +367,13 @@
       "supervisorGlobal": "VERDE PINILLOS LUIS PABLITO",
       "encargadoDni": "77795510"
     },
+    "73130060": {
+      "nombre": "TELLO BAZAURI LUISA KATHERINE",
+      "cargo": "SUPERVISOR DE COSECHA",
+      "celular": "",
+      "supervisorGlobal": "",
+      "encargadoDni": ""
+    },
     "73210559": {
       "nombre": "ZAPATA GOICOCHEA JEAN PIERRE",
       "cargo": "SUPERVISOR DE COSECHA",
@@ -376,6 +404,13 @@
     },
     "73634792": {
       "nombre": "TRONCOSO SANCHEZ HENRY BRAULIO",
+      "cargo": "SUPERVISOR DE COSECHA",
+      "celular": "",
+      "supervisorGlobal": "VERDE PINILLOS LUIS PABLITO",
+      "encargadoDni": "77795510"
+    },
+    "73866983": {
+      "nombre": "POLO VILLANUEVA JHORDY MICHAEL",
       "cargo": "SUPERVISOR DE COSECHA",
       "celular": "",
       "supervisorGlobal": "VERDE PINILLOS LUIS PABLITO",
@@ -423,6 +458,13 @@
       "supervisorGlobal": "VERDE PINILLOS LUIS PABLITO",
       "encargadoDni": "77795510"
     },
+    "74458773": {
+      "nombre": "PONCE JARA JAVIER ORLANDO",
+      "cargo": "SUPERVISOR DE COSECHA",
+      "celular": "",
+      "supervisorGlobal": "",
+      "encargadoDni": ""
+    },
     "74942842": {
       "nombre": "FUENTES VALIENTE DEIMAR ULISES",
       "cargo": "SUPERVISOR DE COSECHA",
@@ -465,6 +507,13 @@
       "supervisorGlobal": "VERDE PINILLOS LUIS PABLITO",
       "encargadoDni": "77795510"
     },
+    "75078541": {
+      "nombre": "LEON VARGAS DEYSI TATIANA",
+      "cargo": "SUPERVISOR DE COSECHA",
+      "celular": "",
+      "supervisorGlobal": "VERDE PINILLOS LUIS PABLITO",
+      "encargadoDni": "77795510"
+    },
     "75141739": {
       "nombre": "ROJAS AREDO YERSI YEN",
       "cargo": "SUPERVISOR DE COSECHA",
@@ -478,6 +527,13 @@
       "celular": "",
       "supervisorGlobal": "VERDE PINILLOS LUIS PABLITO",
       "encargadoDni": "77795510"
+    },
+    "76357590": {
+      "nombre": "TRUJILLO MENDOZA ROSMEL KENYI",
+      "cargo": "SUPERVISOR DE COSECHA",
+      "celular": "",
+      "supervisorGlobal": "",
+      "encargadoDni": ""
     },
     "76427792": {
       "nombre": "VALVERDE REYES ANDY MIGUEL",
@@ -502,6 +558,13 @@
     },
     "77146080": {
       "nombre": "CHACON BERMUDEZ NADIA SARAHI",
+      "cargo": "SUPERVISOR DE COSECHA",
+      "celular": "",
+      "supervisorGlobal": "VERDE PINILLOS LUIS PABLITO",
+      "encargadoDni": "77795510"
+    },
+    "77160560": {
+      "nombre": "HUAMAN ESPARZA EDELMIRA",
       "cargo": "SUPERVISOR DE COSECHA",
       "celular": "",
       "supervisorGlobal": "VERDE PINILLOS LUIS PABLITO",
@@ -541,48 +604,6 @@
       "celular": "",
       "supervisorGlobal": "VERDE PINILLOS LUIS PABLITO",
       "encargadoDni": "77795510"
-    },
-    "77160560": {
-      "nombre": "HUAMAN ESPARZA EDELMIRA",
-      "cargo": "SUPERVISOR DE COSECHA",
-      "celular": "",
-      "supervisorGlobal": "VERDE PINILLOS LUIS PABLITO",
-      "encargadoDni": "77795510"
-    },
-    "44456891": {
-      "nombre": "PONCE RUIZ FERNANDO",
-      "cargo": "SUPERVISOR DE COSECHA",
-      "celular": "",
-      "supervisorGlobal": "",
-      "encargadoDni": ""
-    },
-    "73130060": {
-      "nombre": "TELLO BAZAURI LUISA KATHERINE",
-      "cargo": "SUPERVISOR DE COSECHA",
-      "celular": "",
-      "supervisorGlobal": "",
-      "encargadoDni": ""
-    },
-    "76357590": {
-      "nombre": "TRUJILLO MENDOZA ROSMEL KENYI",
-      "cargo": "SUPERVISOR DE COSECHA",
-      "celular": "",
-      "supervisorGlobal": "",
-      "encargadoDni": ""
-    },
-    "12345678": {
-      "nombre": "PRUEBA ALZA",
-      "cargo": "SUPERVISOR DE COSECHA",
-      "celular": "",
-      "supervisorGlobal": "",
-      "encargadoDni": ""
-    },
-    "74458773": {
-      "nombre": "PONCE JARA JAVIER ORLANDO",
-      "cargo": "SUPERVISOR DE COSECHA",
-      "celular": "",
-      "supervisorGlobal": "",
-      "encargadoDni": ""
     }
   },
   "supervisorGlobalDefault": {

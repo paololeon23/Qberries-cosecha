@@ -7,26 +7,42 @@
     * SETUP
     * 1) Abre el Google Sheet «DATA-SUPERVISORES»
     * 2) Extensiones → Apps Script → pega ESTE archivo completo
-    * 3) Propiedades del script → API_TOKEN = (mismo que Netlify)
-    *    O edita DEFAULT_API_TOKEN abajo (vacío a propósito)
-    * 4) Guardar → Implementar → Nueva versión → Aplicación web
+    * 3) Guardar → Implementar → Nueva versión → Aplicación web
     *    - Ejecutar como: Yo
     *    - Quién tiene acceso: Cualquier persona
-    * 5) Copia la URL …/exec → SOLO a Netlify env APPS_SCRIPT_URL
-    *    (NO la pongas en el JS público de la app)
+    * 4) Copia la URL …/exec → api-config.js → QB_SCRIPT.SUPERVISORES
+    *    (Netlify solo sirve HTML/JS; ya NO usa API_TOKEN)
     *
-    * SEGURIDAD
-    *  - Toda petición exige token (body.token / ?token=)
-    *  - La app pública habla con /.netlify/functions/sync (proxy)
-    *  - Usa el MISMO API_TOKEN que en Netlify
+    * SEGURIDAD (modo directo, sin token — más rápido)
+    *  - Toda la API es directa: login, vínculo, cosecha, usuarios
+    *  - Panel admin: PANEL_PASSWORD / ADMIN_PIN
+    *  - La app llama DIRECTO al /exec (api-config.js → QB_SCRIPT.SUPERVISORES)
     *
     * ENDPOINTS
-    *  POST { action: "registrarVinculo", data: {...}, token }
-    *  POST { action: "registrarCosecha", data: {...}, token }
-    *  POST { action: "registrarManual", data: {...}, token }
+    *  POST { action: "registrarVinculo", data: {...} }
+    *  POST { action: "registrarCosecha", data: {...} }
+    *  POST { action: "registrarManual", data: {...} }
+    *  POST { action: "verificarAcceso", dni, pin }  → mustChange
+    *  POST { action: "setPassword", dni, pin, currentPin? }  → hash SHA-256
+    *  GET/POST  action=estadoCreacionUsuarios
+    *  POST { action: "setCreacionUsuarios", enabled, adminPin }
+    *  POST { action: "crearUsuario", dni, nombre, adminPin }
+    *  GET/POST  action=listarUsuarios [&limit=][&estado=todos|activo|inactivo]
+    *  POST { action: "setUsuarioActivo", dni, activo, adminPin }
+    *  POST { action: "eliminarUsuario", dni, adminPin }
     *  GET/POST  action=listarVinculos [&dni=][&limit=]
     *  GET/POST  action=existeVinculo  &dni=
     *  GET/POST  action=ping
+    *
+    * PROPIEDADES DEL SCRIPT (recomendadas)
+    *  CREACION_USUARIOS = 1|0  (alta libre con DNI; default 1)
+    *  PANEL_PASSWORD / ADMIN_PIN = clave del panel web (default en code: 123456)
+    *
+    *  POST { action: "loginPanel", password|clave|pin: "123456" }
+    *
+    * HOJA ACCESO-SUPERVISORES (se crea sola):
+    *  DNI | PASSWORD_HASH | MUST_CHANGE | UPDATED_AT | NOMBRE | ACTIVO
+    *  Nunca guarda la clave en claro. Primera vez: pin = DNI → mustChange.
     *
     * DATA-SUPERVISORES (fila 1):
     * DNI | NOMBRE | CELULAR | GRUPO LIC | GRUPO | NOMBRE SUPERVISOR GLOBAL | DNI INICIO SESION | ULTIMA HORA REGISTRO
@@ -41,6 +57,9 @@
     var HARVEST_SHEET_NAME = 'Hoja 1';
     var SUMMARY_SHEET_NAME = 'DATA-MANUAL';
     var MANUAL_SHEET_NAME = 'TRABAJADORES-MANUALES';
+    /** Acceso seguro: solo hash, nunca la clave en claro */
+    var ACCESS_SHEET_NAME = 'ACCESO-SUPERVISORES';
+    var ACCESS_HEADERS = ['DNI', 'PASSWORD_HASH', 'MUST_CHANGE', 'UPDATED_AT', 'NOMBRE', 'ACTIVO'];
 
     /** Hojas de detalle separadas por tipo (no mezclar Suma / Descarte / Resta). */
     var DETAIL_SHEETS = {
@@ -49,13 +68,10 @@
       RESTA: 'DATA-COSECHA-RESTA'
     };
 
-    /**
-    * Token por defecto vacío a propósito (Netlify secrets scan).
-    * Configúralo en: Apps Script → Configuración del proyecto → Propiedades
-    *   Clave: API_TOKEN
-    *   Valor: el mismo que en Netlify
-    */
+    /** Obsoleto: modo directo sin token (Netlify ya no lo usa). */
     var DEFAULT_API_TOKEN = '';
+    /** Clave del panel web Guías (login POST). Sobrescribe con PANEL_PASSWORD o ADMIN_PIN. */
+    var DEFAULT_PANEL_PASSWORD = '123456';
 
     var HEADERS = [
       'DNI',
@@ -137,13 +153,92 @@
         if (fromEditor && !clean_(p.token || p.apiToken || p.API_TOKEN)) {
           p.token = expectedToken_();
         }
+        if (action === 'ping') {
+          return jsonOut_({ ok: true, api: 'supervisores', ts: nowIso_() });
+        }
+        if (action === 'verificarAcceso') {
+          return jsonOut_(verificarAcceso_(p.dni || p.DNI, p.pin || p.password || p.clave));
+        }
+        if (action === 'setPassword' || action === 'cambiarPassword') {
+          return jsonOut_(
+            setPassword_(
+              p.dni || p.DNI,
+              p.pin || p.password || p.clave,
+              p.currentPin || p.pinActual || ''
+            )
+          );
+        }
+        if (action === 'estadoCreacionUsuarios') {
+          return jsonOut_(estadoCreacionUsuarios_());
+        }
+        if (action === 'setCreacionUsuarios') {
+          return jsonOut_(
+            setCreacionUsuarios_({
+              enabled: p.enabled != null ? p.enabled : p.creacion,
+              adminPin: p.adminPin || p.admin_pin || p.pinAdmin || ''
+            })
+          );
+        }
+        if (action === 'crearUsuario' || action === 'registrarUsuario') {
+          return jsonOut_(
+            crearUsuario_({
+              dni: p.dni || p.DNI,
+              nombre: p.nombre || p.name,
+              adminPin: p.adminPin || p.admin_pin || p.pinAdmin || ''
+            })
+          );
+        }
+        if (action === 'listarUsuarios') {
+          return jsonOut_(listarUsuarios_(p));
+        }
+        if (action === 'setUsuarioActivo' || action === 'activarUsuario' || action === 'desactivarUsuario') {
+          return jsonOut_(
+            setUsuarioActivo_({
+              dni: p.dni || p.DNI,
+              activo: p.activo != null ? p.activo : action !== 'desactivarUsuario',
+              adminPin: p.adminPin || p.admin_pin || p.pinAdmin || ''
+            })
+          );
+        }
+        if (action === 'eliminarUsuario' || action === 'borrarUsuario') {
+          return jsonOut_(
+            eliminarUsuario_({
+              dni: p.dni || p.DNI,
+              adminPin: p.adminPin || p.admin_pin || p.pinAdmin || ''
+            })
+          );
+        }
+        if (action === 'actualizarUsuario' || action === 'editarUsuario') {
+          return jsonOut_(
+            actualizarUsuario_({
+              dni: p.dni || p.DNI,
+              nombre: p.nombre || p.name,
+              adminPin: p.adminPin || p.admin_pin || p.pinAdmin || ''
+            })
+          );
+        }
+        if (
+          action === 'loginPanel' ||
+          action === 'login' ||
+          action === 'verificarAdmin' ||
+          action === 'verificarAdminPin'
+        ) {
+          return jsonOut_(
+            loginPanel_({
+              password:
+                p.password ||
+                p.clave ||
+                p.pin ||
+                p.adminPin ||
+                p.admin_pin ||
+                p.pinAdmin ||
+                ''
+            })
+          );
+        }
         var tokErr = checkToken_(p);
         if (tokErr) {
           return jsonOut_({ ok: false, api: 'supervisores', code: 'UNAUTHORIZED', message: tokErr });
-        }
-
-        if (action === 'ping') {
-          return jsonOut_({ ok: true, api: 'supervisores', ts: nowIso_() });
         }
         if (
           action === 'registrarVinculo' ||
@@ -241,11 +336,6 @@
           body.token = expectedToken_();
         }
 
-        var tokErrPost = checkToken_(body);
-        if (tokErrPost) {
-          return jsonOut_({ ok: false, api: 'supervisores', code: 'UNAUTHORIZED', message: tokErrPost });
-        }
-
         var action = String(body.action || 'registrarVinculo').trim();
         var data = body.data || body.payload || body;
         if (typeof data === 'string') {
@@ -262,6 +352,154 @@
 
         if (action === 'ping') {
           return jsonOut_({ ok: true, api: 'supervisores', ts: nowIso_() });
+        }
+        if (action === 'verificarAcceso') {
+          return jsonOut_(
+            verificarAcceso_(
+              data.dni || body.dni || data.DNI,
+              data.pin || body.pin || data.password || body.password || data.clave || body.clave
+            )
+          );
+        }
+        if (action === 'setPassword' || action === 'cambiarPassword') {
+          return jsonOut_(
+            setPassword_(
+              data.dni || body.dni || data.DNI,
+              data.pin || body.pin || data.password || body.password || data.clave || body.clave,
+              data.currentPin || body.currentPin || data.pinActual || body.pinActual || ''
+            )
+          );
+        }
+        if (action === 'estadoCreacionUsuarios') {
+          return jsonOut_(estadoCreacionUsuarios_());
+        }
+        if (action === 'setCreacionUsuarios') {
+          return jsonOut_(
+            setCreacionUsuarios_({
+              enabled:
+                data.enabled != null
+                  ? data.enabled
+                  : body.enabled != null
+                    ? body.enabled
+                    : data.creacion != null
+                      ? data.creacion
+                      : body.creacion,
+              adminPin:
+                data.adminPin ||
+                body.adminPin ||
+                data.admin_pin ||
+                body.admin_pin ||
+                data.pinAdmin ||
+                body.pinAdmin ||
+                ''
+            })
+          );
+        }
+        if (action === 'crearUsuario' || action === 'registrarUsuario') {
+          return jsonOut_(
+            crearUsuario_({
+              dni: data.dni || body.dni || data.DNI || body.DNI,
+              nombre: data.nombre || body.nombre || data.name || body.name,
+              adminPin:
+                data.adminPin ||
+                body.adminPin ||
+                data.admin_pin ||
+                body.admin_pin ||
+                data.pinAdmin ||
+                body.pinAdmin ||
+                ''
+            })
+          );
+        }
+        if (action === 'listarUsuarios') {
+          return jsonOut_(listarUsuarios_(body));
+        }
+        if (
+          action === 'setUsuarioActivo' ||
+          action === 'activarUsuario' ||
+          action === 'desactivarUsuario'
+        ) {
+          var activoPost =
+            data.activo != null
+              ? data.activo
+              : body.activo != null
+                ? body.activo
+                : action !== 'desactivarUsuario';
+          return jsonOut_(
+            setUsuarioActivo_({
+              dni: data.dni || body.dni || data.DNI || body.DNI,
+              activo: activoPost,
+              adminPin:
+                data.adminPin ||
+                body.adminPin ||
+                data.admin_pin ||
+                body.admin_pin ||
+                data.pinAdmin ||
+                body.pinAdmin ||
+                ''
+            })
+          );
+        }
+        if (action === 'eliminarUsuario' || action === 'borrarUsuario') {
+          return jsonOut_(
+            eliminarUsuario_({
+              dni: data.dni || body.dni || data.DNI || body.DNI,
+              adminPin:
+                data.adminPin ||
+                body.adminPin ||
+                data.admin_pin ||
+                body.admin_pin ||
+                data.pinAdmin ||
+                body.pinAdmin ||
+                ''
+            })
+          );
+        }
+        if (action === 'actualizarUsuario' || action === 'editarUsuario') {
+          return jsonOut_(
+            actualizarUsuario_({
+              dni: data.dni || body.dni || data.DNI || body.DNI,
+              nombre: data.nombre || body.nombre || data.name || body.name,
+              adminPin:
+                data.adminPin ||
+                body.adminPin ||
+                data.admin_pin ||
+                body.admin_pin ||
+                data.pinAdmin ||
+                body.pinAdmin ||
+                ''
+            })
+          );
+        }
+        if (
+          action === 'loginPanel' ||
+          action === 'login' ||
+          action === 'verificarAdmin' ||
+          action === 'verificarAdminPin'
+        ) {
+          return jsonOut_(
+            loginPanel_({
+              password:
+                data.password ||
+                body.password ||
+                data.clave ||
+                body.clave ||
+                data.pin ||
+                body.pin ||
+                data.adminPin ||
+                body.adminPin ||
+                data.admin_pin ||
+                body.admin_pin ||
+                data.pinAdmin ||
+                body.pinAdmin ||
+                ''
+            })
+          );
+        }
+
+        var tokErrPost = checkToken_(body);
+        if (tokErrPost) {
+          return jsonOut_({ ok: false, api: 'supervisores', code: 'UNAUTHORIZED', message: tokErrPost });
         }
         if (
           action === 'registrarVinculo' ||
@@ -322,26 +560,13 @@
       }
     }
 
-    /** Token obligatorio (proxy Netlify lo envía; URL directa sin token = rechazada) */
+    /** Siempre vacío: envío directo sin API_TOKEN (más rápido). */
     function expectedToken_() {
-      try {
-        var fromProps = PropertiesService.getScriptProperties().getProperty('API_TOKEN');
-        if (fromProps && String(fromProps).trim()) return String(fromProps).trim();
-      } catch (_) {}
-      return String(DEFAULT_API_TOKEN || '').trim();
+      return '';
     }
 
-    /** Valida token sin throw (evita Depurador). '' = OK */
+    /** Modo directo: nunca exige token. */
     function checkToken_(src) {
-      src = src || {};
-      var got = clean_(src.token || src.apiToken || src.API_TOKEN || '');
-      var need = expectedToken_();
-      if (!need) {
-        return 'Configure API_TOKEN en Propiedades del script (Apps Script)';
-      }
-      if (!got || got !== need) {
-        return 'No autorizado: token inválido o ausente';
-      }
       return '';
     }
 
@@ -1304,6 +1529,721 @@
       return String(clean_(v) || '').replace(/\D/g, '');
     }
 
+    function limaNow_() {
+      return Utilities.formatDate(new Date(), 'America/Lima', "yyyy-MM-dd'T'HH:mm:ss");
+    }
+
+    function sha256Hex_(text) {
+      var raw = Utilities.computeDigest(
+        Utilities.DigestAlgorithm.SHA_256,
+        String(text || ''),
+        Utilities.Charset.UTF_8
+      );
+      var out = '';
+      for (var i = 0; i < raw.length; i++) {
+        var b = raw[i];
+        if (b < 0) b += 256;
+        var h = b.toString(16);
+        out += h.length === 1 ? '0' + h : h;
+      }
+      return out;
+    }
+
+    function ensureAccessSheet_() {
+      var ss = SpreadsheetApp.getActiveSpreadsheet();
+      var sheet = ss.getSheetByName(ACCESS_SHEET_NAME);
+      if (!sheet) {
+        sheet = ss.insertSheet(ACCESS_SHEET_NAME);
+        sheet.getRange(1, 1, 1, ACCESS_HEADERS.length).setValues([ACCESS_HEADERS]);
+        sheet.getRange(1, 1, 1, ACCESS_HEADERS.length)
+          .setFontWeight('bold')
+          .setBackground('#1F3D2A')
+          .setFontColor('#FFFFFF');
+        sheet.setFrozenRows(1);
+        return sheet;
+      }
+      var lastCol = Math.max(sheet.getLastColumn(), 1);
+      var headers = sheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0];
+      var map = {};
+      for (var h = 0; h < headers.length; h++) {
+        map[String(headers[h] || '').trim().toUpperCase()] = h + 1;
+      }
+      for (var i = 0; i < ACCESS_HEADERS.length; i++) {
+        var want = ACCESS_HEADERS[i];
+        if (map[want]) continue;
+        var col = Math.max(sheet.getLastColumn() + 1, i + 1);
+        sheet.getRange(1, col)
+          .setValue(want)
+          .setFontWeight('bold')
+          .setBackground('#1F3D2A')
+          .setFontColor('#FFFFFF');
+        if (want === 'ACTIVO' && sheet.getLastRow() >= 2) {
+          sheet.getRange(2, col, sheet.getLastRow() - 1, 1).setValue('TRUE');
+        }
+        map[want] = col;
+      }
+      // Normalizar orden de encabezados sin borrar datos
+      var current = sheet
+        .getRange(1, 1, 1, Math.max(sheet.getLastColumn(), ACCESS_HEADERS.length))
+        .getDisplayValues()[0]
+        .slice(0, ACCESS_HEADERS.length)
+        .map(function (v) { return String(v || '').trim().toUpperCase(); });
+      var expected = ACCESS_HEADERS.map(function (v) { return String(v).toUpperCase(); });
+      if (current.join('|') !== expected.join('|')) {
+        sheet.getRange(1, 1, 1, ACCESS_HEADERS.length).setValues([ACCESS_HEADERS]);
+        sheet.getRange(1, 1, 1, ACCESS_HEADERS.length)
+          .setFontWeight('bold')
+          .setBackground('#1F3D2A')
+          .setFontColor('#FFFFFF');
+      }
+      sheet.setFrozenRows(1);
+      return sheet;
+    }
+
+    function parseActivoFlag_(value) {
+      var s = String(value == null ? '' : value).trim().toUpperCase();
+      if (!s) return true;
+      return !(
+        s === 'FALSE' ||
+        s === '0' ||
+        s === 'NO' ||
+        s === 'N' ||
+        s === 'OFF' ||
+        s === 'INACTIVO'
+      );
+    }
+
+    function accessActivoCol_(sheet) {
+      var lastCol = Math.max(sheet.getLastColumn(), ACCESS_HEADERS.length);
+      var headers = sheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0];
+      for (var i = 0; i < headers.length; i++) {
+        if (String(headers[i] || '').trim().toUpperCase() === 'ACTIVO') return i + 1;
+      }
+      return 6;
+    }
+
+    function findAccessRow_(sheet, dni) {
+      var last = sheet.getLastRow();
+      if (last < 2) return -1;
+      var vals = sheet.getRange(2, 1, last, 1).getValues();
+      for (var i = 0; i < vals.length; i++) {
+        if (digits_(vals[i][0]) === dni) return i + 2;
+      }
+      return -1;
+    }
+
+    /** Alta libre (primer login con DNI) · Propiedad CREACION_USUARIOS = 1|0 */
+    function creacionUsuariosAbierta_() {
+      try {
+        var v = PropertiesService.getScriptProperties().getProperty('CREACION_USUARIOS');
+        if (v == null || String(v).trim() === '') return true;
+        var s = String(v).trim().toLowerCase();
+        return (
+          s === '1' ||
+          s === 'true' ||
+          s === 'si' ||
+          s === 'sí' ||
+          s === 'on' ||
+          s === 'open' ||
+          s === 'enabled'
+        );
+      } catch (_) {
+        return true;
+      }
+    }
+
+    function expectedPanelPassword_() {
+      try {
+        var props = PropertiesService.getScriptProperties();
+        var fromPanel = props.getProperty('PANEL_PASSWORD');
+        if (fromPanel && String(fromPanel).trim()) return String(fromPanel).trim();
+        var fromAdmin = props.getProperty('ADMIN_PIN');
+        if (fromAdmin && String(fromAdmin).trim()) return String(fromAdmin).trim();
+      } catch (_) {}
+      return String(DEFAULT_PANEL_PASSWORD || '123456').trim();
+    }
+
+    function expectedAdminPin_() {
+      return expectedPanelPassword_();
+    }
+
+    function checkAdminPin_(src) {
+      src = src || {};
+      var need = expectedAdminPin_();
+      var got = clean_(
+        src.adminPin ||
+          src.admin_pin ||
+          src.pinAdmin ||
+          src.password ||
+          src.clave ||
+          src.pin ||
+          ''
+      );
+      if (!got || got !== need) return 'Clave de administrador incorrecta';
+      return '';
+    }
+
+    function estadoCreacionUsuarios_() {
+      return {
+        ok: true,
+        api: 'supervisores',
+        action: 'estadoCreacionUsuarios',
+        enabled: creacionUsuariosAbierta_(),
+        adminConfigured: !!expectedAdminPin_()
+      };
+    }
+
+    /**
+     * Usuarios activos en ACCESO-SUPERVISORES (panel web /registros).
+     * No expone el hash: solo DNI, nombre, mustChange y última actualización.
+     */
+    function accessHeaderIndex_(sheet, name) {
+      var want = String(name || '').trim().toUpperCase();
+      var lastCol = Math.max(sheet.getLastColumn(), ACCESS_HEADERS.length);
+      var headers = sheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0];
+      for (var i = 0; i < headers.length; i++) {
+        if (String(headers[i] || '').trim().toUpperCase() === want) return i;
+      }
+      return -1;
+    }
+
+    function listarUsuarios_(params) {
+      params = params || {};
+      var sheet = ensureAccessSheet_();
+      var last = sheet.getLastRow();
+      var filtro = clean_(params.estado || params.filter || 'todos').toLowerCase();
+      var out = [];
+      var idxNombre = accessHeaderIndex_(sheet, 'NOMBRE');
+      var idxActivo = accessHeaderIndex_(sheet, 'ACTIVO');
+      var idxUpdated = accessHeaderIndex_(sheet, 'UPDATED_AT');
+      if (idxNombre < 0) idxNombre = 4;
+      if (idxActivo < 0) idxActivo = 5;
+      if (idxUpdated < 0) idxUpdated = 3;
+      if (last >= 2) {
+        var cols = Math.max(sheet.getLastColumn(), ACCESS_HEADERS.length);
+        var values = sheet.getRange(2, 1, last, cols).getDisplayValues();
+        for (var i = 0; i < values.length; i++) {
+          var dni = digits_(values[i][0]);
+          if (!dni) continue;
+          var hash = String(values[i][1] || '').trim();
+          var mustFlag = String(values[i][2] || '').trim().toUpperCase();
+          var mustChange =
+            mustFlag === 'TRUE' ||
+            mustFlag === '1' ||
+            mustFlag === 'SI' ||
+            mustFlag === 'SÍ' ||
+            !hash;
+          var nombre = clean_(values[i][idxNombre] || '').toUpperCase();
+          if (!nombre) {
+            nombre = nombreDeVinculo_(dni) || '';
+            // Autocompletar NOMBRE en hoja si se encontró en DATA-SUPERVISORES
+            if (nombre) {
+              try {
+                sheet.getRange(i + 2, idxNombre + 1).setValue(nombre);
+              } catch (_) {}
+            }
+          }
+          var activo = parseActivoFlag_(values[i][idxActivo]);
+          if (filtro === 'activo' && !activo) continue;
+          if ((filtro === 'inactivo' || filtro === 'desactivado') && activo) continue;
+          out.push({
+            dni: dni,
+            nombre: nombre,
+            rol: 'Supervisor',
+            mustChange: mustChange,
+            hasPassword: !!hash,
+            activo: activo,
+            updatedAt: values[i][idxUpdated] != null ? String(values[i][idxUpdated]) : ''
+          });
+        }
+      }
+      out.sort(function (a, b) {
+        if (!!a.activo !== !!b.activo) return a.activo ? -1 : 1;
+        return String(a.nombre || a.dni).localeCompare(String(b.nombre || b.dni), 'es');
+      });
+      var limit = parseInt(params.limit, 10);
+      if (!limit || limit < 1) limit = 2000;
+      if (limit > 5000) limit = 5000;
+      return {
+        ok: true,
+        api: 'supervisores',
+        action: 'listarUsuarios',
+        count: Math.min(out.length, limit),
+        creationEnabled: creacionUsuariosAbierta_(),
+        adminConfigured: !!expectedAdminPin_(),
+        data: out.slice(0, limit)
+      };
+    }
+
+    function nombreDeVinculo_(dni) {
+      try {
+        var found = existeVinculo_(dni);
+        return found && found.nombre ? clean_(found.nombre).toUpperCase() : '';
+      } catch (_) {
+        return '';
+      }
+    }
+
+    /** Actualiza solo el nombre del usuario (panel web). */
+    function actualizarUsuario_(src) {
+      src = src || {};
+      var err = checkAdminPin_(src);
+      if (err) return { ok: false, api: 'supervisores', error: err };
+      var dni = digits_(src.dni || src.DNI);
+      var nombre = clean_(src.nombre || src.name).toUpperCase();
+      if (!dni || dni.length < 8) {
+        return { ok: false, api: 'supervisores', error: 'DNI inválido' };
+      }
+      if (!nombre || nombre.length < 3) {
+        return { ok: false, api: 'supervisores', error: 'Indique el nombre completo del usuario' };
+      }
+      var lock = LockService.getScriptLock();
+      var got = false;
+      try {
+        got = lock.tryLock(8000);
+        if (!got) {
+          return { ok: false, api: 'supervisores', error: 'Servidor ocupado. Intente de nuevo.' };
+        }
+        var sheet = ensureAccessSheet_();
+        var row = findAccessRow_(sheet, dni);
+        if (row < 0) {
+          return { ok: false, api: 'supervisores', error: 'Usuario no encontrado' };
+        }
+        var idxNombre = accessHeaderIndex_(sheet, 'NOMBRE');
+        if (idxNombre < 0) idxNombre = 4;
+        sheet.getRange(row, idxNombre + 1).setValue(nombre);
+        sheet.getRange(row, 4).setValue(limaNow_());
+        return {
+          ok: true,
+          api: 'supervisores',
+          action: 'actualizarUsuario',
+          dni: dni,
+          nombre: nombre,
+          updated: true
+        };
+      } finally {
+        if (got) {
+          try { lock.releaseLock(); } catch (_) {}
+        }
+      }
+    }
+
+    /**
+     * Login panel web Guías · POST rápido.
+     * Clave por defecto: 123456 (o PANEL_PASSWORD / ADMIN_PIN en Propiedades).
+     */
+    function loginPanel_(src) {
+      src = src || {};
+      var need = expectedPanelPassword_();
+      var got = clean_(
+        src.password ||
+          src.clave ||
+          src.pin ||
+          src.adminPin ||
+          src.admin_pin ||
+          src.pinAdmin ||
+          ''
+      );
+      if (!got) {
+        return { ok: false, api: 'supervisores', action: 'loginPanel', error: 'Ingrese la clave' };
+      }
+      if (got !== need) {
+        return {
+          ok: false,
+          api: 'supervisores',
+          action: 'loginPanel',
+          error: 'Clave incorrecta'
+        };
+      }
+      return {
+        ok: true,
+        api: 'supervisores',
+        action: 'loginPanel',
+        admin: true,
+        message: 'Acceso concedido'
+      };
+    }
+
+    function verificarAdminPinOnly_(src) {
+      return loginPanel_(src || {});
+    }
+
+    function setUsuarioActivo_(src) {
+      src = src || {};
+      var err = checkAdminPin_(src);
+      if (err) return { ok: false, api: 'supervisores', error: err };
+      var dni = digits_(src.dni || src.DNI);
+      if (!dni || dni.length < 8) {
+        return { ok: false, api: 'supervisores', error: 'DNI inválido' };
+      }
+      var raw = src.activo;
+      var activo;
+      if (typeof raw === 'string') {
+        activo = !/^(0|false|no|n|off|inactivo)$/i.test(String(raw).trim());
+      } else if (raw == null) {
+        activo = true;
+      } else {
+        activo = !!raw;
+      }
+      var lock = LockService.getScriptLock();
+      var got = false;
+      try {
+        got = lock.tryLock(8000);
+        if (!got) {
+          return { ok: false, api: 'supervisores', error: 'Servidor ocupado. Intente de nuevo.' };
+        }
+        var sheet = ensureAccessSheet_();
+        var row = findAccessRow_(sheet, dni);
+        if (row < 0) {
+          return { ok: false, api: 'supervisores', error: 'Usuario no encontrado' };
+        }
+        var col = accessActivoCol_(sheet);
+        sheet.getRange(row, col).setValue(activo ? 'TRUE' : 'FALSE');
+        sheet.getRange(row, 4).setValue(limaNow_());
+        return {
+          ok: true,
+          api: 'supervisores',
+          action: 'setUsuarioActivo',
+          dni: dni,
+          activo: activo,
+          message: activo ? 'Usuario activado' : 'Usuario desactivado'
+        };
+      } finally {
+        if (got) {
+          try { lock.releaseLock(); } catch (_) {}
+        }
+      }
+    }
+
+    function eliminarUsuario_(src) {
+      src = src || {};
+      var err = checkAdminPin_(src);
+      if (err) return { ok: false, api: 'supervisores', error: err };
+      var dni = digits_(src.dni || src.DNI);
+      if (!dni || dni.length < 8) {
+        return { ok: false, api: 'supervisores', error: 'DNI inválido' };
+      }
+      var lock = LockService.getScriptLock();
+      var got = false;
+      try {
+        got = lock.tryLock(8000);
+        if (!got) {
+          return { ok: false, api: 'supervisores', error: 'Servidor ocupado. Intente de nuevo.' };
+        }
+        var sheet = ensureAccessSheet_();
+        var row = findAccessRow_(sheet, dni);
+        if (row < 0) {
+          return { ok: false, api: 'supervisores', error: 'Usuario no encontrado' };
+        }
+        sheet.deleteRow(row);
+        return {
+          ok: true,
+          api: 'supervisores',
+          action: 'eliminarUsuario',
+          dni: dni,
+          deleted: true,
+          message: 'Usuario eliminado'
+        };
+      } finally {
+        if (got) {
+          try { lock.releaseLock(); } catch (_) {}
+        }
+      }
+    }
+
+    function setCreacionUsuarios_(src) {
+      src = src || {};
+      var err = checkAdminPin_(src);
+      if (err) return { ok: false, api: 'supervisores', error: err, enabled: creacionUsuariosAbierta_() };
+      var raw = src.enabled;
+      var enabled;
+      if (typeof raw === 'string') {
+        enabled = /^(1|true|si|sí|on|open|enabled)$/i.test(String(raw).trim());
+      } else {
+        enabled = !!raw;
+      }
+      try {
+        PropertiesService.getScriptProperties().setProperty(
+          'CREACION_USUARIOS',
+          enabled ? '1' : '0'
+        );
+      } catch (e) {
+        return {
+          ok: false,
+          api: 'supervisores',
+          error: 'No se pudo guardar CREACION_USUARIOS',
+          enabled: creacionUsuariosAbierta_()
+        };
+      }
+      return {
+        ok: true,
+        api: 'supervisores',
+        action: 'setCreacionUsuarios',
+        enabled: enabled
+      };
+    }
+
+    /**
+     * Alta admin en ACCESO-SUPERVISORES.
+     * Registra: DNI + NOMBRE · hash vacío · MUST_CHANGE=TRUE
+     * El supervisor entra la 1ª vez con pin = DNI y luego crea su clave.
+     */
+    function crearUsuario_(src) {
+      src = src || {};
+      var err = checkAdminPin_(src);
+      if (err) return { ok: false, api: 'supervisores', error: err };
+      var dni = digits_(src.dni || src.DNI);
+      var nombre = clean_(src.nombre || src.name).toUpperCase();
+      if (!dni || dni.length < 8) {
+        return { ok: false, api: 'supervisores', error: 'DNI inválido (8–12 dígitos)' };
+      }
+      if (!nombre || nombre.length < 3) {
+        return { ok: false, api: 'supervisores', error: 'Falta el nombre del supervisor' };
+      }
+
+      var lock = LockService.getScriptLock();
+      var got = false;
+      try {
+        got = lock.tryLock(8000);
+        if (!got) {
+          return { ok: false, api: 'supervisores', error: 'Servidor ocupado. Intente de nuevo.' };
+        }
+        var sheet = ensureAccessSheet_();
+        var row = findAccessRow_(sheet, dni);
+        var stamp = limaNow_();
+        if (row > 0) {
+          var existingHash = String(sheet.getRange(row, 2).getValue() || '')
+            .trim()
+            .toLowerCase();
+          var mustFlag = existingHash ? 'FALSE' : 'TRUE';
+          if (!existingHash) {
+            var prevMust = String(sheet.getRange(row, 3).getValue() || '')
+              .trim()
+              .toUpperCase();
+            if (
+              prevMust === 'TRUE' ||
+              prevMust === '1' ||
+              prevMust === 'SI' ||
+              prevMust === 'SÍ'
+            ) {
+              mustFlag = 'TRUE';
+            }
+          }
+          var prevActivo = true;
+          try {
+            prevActivo = parseActivoFlag_(sheet.getRange(row, accessActivoCol_(sheet)).getValue());
+          } catch (_) {}
+          sheet
+            .getRange(row, 1, 1, ACCESS_HEADERS.length)
+            .setValues([[dni, existingHash || '', mustFlag, stamp, nombre, prevActivo ? 'TRUE' : 'FALSE']]);
+          return {
+            ok: true,
+            api: 'supervisores',
+            action: 'crearUsuario',
+            dni: dni,
+            nombre: nombre,
+            updated: true,
+            created: false,
+            alreadyExists: !!existingHash,
+            mustChange: mustFlag === 'TRUE',
+            activo: prevActivo,
+            message: existingHash
+              ? 'Usuario ya tenía contraseña; se actualizó el nombre'
+              : 'Usuario actualizado · debe ingresar con su DNI y crear contraseña'
+          };
+        }
+        var next = Math.max(sheet.getLastRow() + 1, 2);
+        sheet
+          .getRange(next, 1, 1, ACCESS_HEADERS.length)
+          .setValues([[dni, '', 'TRUE', stamp, nombre, 'TRUE']]);
+        return {
+          ok: true,
+          api: 'supervisores',
+          action: 'crearUsuario',
+          dni: dni,
+          nombre: nombre,
+          created: true,
+          updated: false,
+          mustChange: true,
+          activo: true,
+          message: 'Usuario creado · primer ingreso con DNI como contraseña'
+        };
+      } finally {
+        if (got) {
+          try {
+            lock.releaseLock();
+          } catch (_) {}
+        }
+      }
+    }
+
+    /**
+     * Primera vez: pin === DNI y mustChange=true (si creación abierta o ya dado de alta).
+     * Después: solo coincide el hash SHA-256.
+     */
+    function verificarAcceso_(dniRaw, pinRaw) {
+      var dni = digits_(dniRaw);
+      var pin = clean_(pinRaw);
+      if (!dni || dni.length < 8) {
+        return { ok: false, api: 'supervisores', error: 'DNI inválido', mustChange: false };
+      }
+      if (!pin) {
+        return { ok: false, api: 'supervisores', error: 'Ingrese la contraseña', mustChange: false };
+      }
+
+      var lock = LockService.getScriptLock();
+      var got = false;
+      try {
+        got = lock.tryLock(8000);
+        if (!got) {
+          return { ok: false, api: 'supervisores', error: 'Servidor ocupado. Intente de nuevo.', mustChange: false };
+        }
+        var sheet = ensureAccessSheet_();
+        var row = findAccessRow_(sheet, dni);
+        if (row < 0) {
+          if (!creacionUsuariosAbierta_()) {
+            return {
+              ok: false,
+              api: 'supervisores',
+              error: 'Creación de usuarios deshabilitada. Solicite alta al administrador.',
+              mustChange: false,
+              creationDisabled: true
+            };
+          }
+          if (pin !== dni) {
+            return { ok: false, api: 'supervisores', error: 'Contraseña incorrecta', mustChange: false };
+          }
+          return {
+            ok: true,
+            api: 'supervisores',
+            dni: dni,
+            mustChange: true,
+            firstLogin: true
+          };
+        }
+        var activo = true;
+        try {
+          activo = parseActivoFlag_(sheet.getRange(row, accessActivoCol_(sheet)).getValue());
+        } catch (_) {}
+        if (!activo) {
+          return {
+            ok: false,
+            api: 'supervisores',
+            error: 'Usuario desactivado. Contacte al administrador.',
+            mustChange: false,
+            inactive: true
+          };
+        }
+        var hash = String(sheet.getRange(row, 2).getValue() || '').trim().toLowerCase();
+        var mustFlag = String(sheet.getRange(row, 3).getValue() || '').trim().toUpperCase();
+        var mustChange = mustFlag === 'TRUE' || mustFlag === '1' || mustFlag === 'SI' || mustFlag === 'SÍ';
+        if (!hash) {
+          if (pin !== dni) {
+            return { ok: false, api: 'supervisores', error: 'Contraseña incorrecta', mustChange: true };
+          }
+          return { ok: true, api: 'supervisores', dni: dni, mustChange: true, firstLogin: true };
+        }
+        var provided = sha256Hex_(pin);
+        if (provided !== hash) {
+          return { ok: false, api: 'supervisores', error: 'Contraseña incorrecta', mustChange: false };
+        }
+        return {
+          ok: true,
+          api: 'supervisores',
+          dni: dni,
+          mustChange: mustChange,
+          firstLogin: false
+        };
+      } finally {
+        if (got) {
+          try { lock.releaseLock(); } catch (_) {}
+        }
+      }
+    }
+
+    /**
+     * Guarda solo el hash. Exige pin distinto del DNI y mínimo 6 caracteres.
+     * Si ya hay hash, currentPin debe coincidir (o ser el DNI en primer cambio).
+     */
+    function setPassword_(dniRaw, pinRaw, currentPinRaw) {
+      var dni = digits_(dniRaw);
+      var pin = clean_(pinRaw);
+      var currentPin = clean_(currentPinRaw);
+      if (!dni || dni.length < 8) {
+        return { ok: false, api: 'supervisores', error: 'DNI inválido' };
+      }
+      if (!pin || pin.length < 6) {
+        return { ok: false, api: 'supervisores', error: 'La contraseña debe tener al menos 6 caracteres' };
+      }
+      if (pin === dni) {
+        return { ok: false, api: 'supervisores', error: 'Elija una contraseña distinta a su DNI' };
+      }
+
+      var lock = LockService.getScriptLock();
+      var got = false;
+      try {
+        got = lock.tryLock(8000);
+        if (!got) {
+          return { ok: false, api: 'supervisores', error: 'Servidor ocupado. Intente de nuevo.' };
+        }
+        var sheet = ensureAccessSheet_();
+        var row = findAccessRow_(sheet, dni);
+        var hash = sha256Hex_(pin);
+        var stamp = limaNow_();
+
+        if (row > 0) {
+          var existingHash = String(sheet.getRange(row, 2).getValue() || '').trim().toLowerCase();
+          if (existingHash) {
+            if (!currentPin) {
+              return { ok: false, api: 'supervisores', error: 'Ingrese la contraseña actual' };
+            }
+            var currentOk =
+              sha256Hex_(currentPin) === existingHash ||
+              currentPin === dni;
+            if (!currentOk) {
+              return { ok: false, api: 'supervisores', error: 'Contraseña actual incorrecta' };
+            }
+          } else if (currentPin !== dni) {
+            return { ok: false, api: 'supervisores', error: 'Debe autenticarse con su DNI primero' };
+          }
+          var nombrePrev = '';
+          var activoPrev = true;
+          try {
+            if (sheet.getLastColumn() >= 5) {
+              nombrePrev = clean_(sheet.getRange(row, 5).getValue()).toUpperCase();
+            }
+            activoPrev = parseActivoFlag_(sheet.getRange(row, accessActivoCol_(sheet)).getValue());
+          } catch (_) {}
+          sheet
+            .getRange(row, 1, 1, ACCESS_HEADERS.length)
+            .setValues([[dni, hash, 'FALSE', stamp, nombrePrev, activoPrev ? 'TRUE' : 'FALSE']]);
+          return { ok: true, api: 'supervisores', dni: dni, updated: true, mustChange: false };
+        }
+
+        // Primer registro: solo tras haber ingresado con el DNI como clave temporal.
+        if (!creacionUsuariosAbierta_()) {
+          return {
+            ok: false,
+            api: 'supervisores',
+            error: 'Creación de usuarios deshabilitada. Solicite alta al administrador.',
+            creationDisabled: true
+          };
+        }
+        if (currentPin !== dni) {
+          return { ok: false, api: 'supervisores', error: 'Debe autenticarse con su DNI primero' };
+        }
+        var next = Math.max(sheet.getLastRow() + 1, 2);
+        sheet
+          .getRange(next, 1, 1, ACCESS_HEADERS.length)
+          .setValues([[dni, hash, 'FALSE', stamp, '', 'TRUE']]);
+        return { ok: true, api: 'supervisores', dni: dni, created: true, mustChange: false };
+      } finally {
+        if (got) {
+          try { lock.releaseLock(); } catch (_) {}
+        }
+      }
+    }
+
     /* -------------------- Pruebas (solo ping · rápido) -------------------- */
 
     /**
@@ -1318,12 +2258,7 @@
 
     function testPing() {
       try {
-        var tok = expectedToken_();
-        if (!tok) {
-          Logger.log('ERROR: falta API_TOKEN en Propiedades del script');
-          return;
-        }
-        Logger.log(doGet({ parameter: { action: 'ping', token: tok } }).getContent());
+        Logger.log(doGet({ parameter: { action: 'ping' } }).getContent());
       } catch (err) {
         Logger.log('ERROR testPing: ' + err);
       }

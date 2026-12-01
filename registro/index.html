@@ -30,11 +30,14 @@
       }
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="/styles.css?v=427" />
-  <script src="/vendor/sweetalert2.all.min.js?v=427" defer></script>
-  <script src="/icons.js?v=427" defer></script>
-  <script src="/api-config.js?v=427" defer></script>
-  <script src="/app.js?v=427" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=515" />
+  <script src="/vendor/sweetalert2.all.min.js?v=515" defer></script>
+  <script src="/vendor/jsQR.min.js?v=515" defer></script>
+  <script src="/vendor/scanner.js?v=515" defer></script>
+  <script src="/vendor/voice.js?v=515" defer></script>
+  <script src="/icons.js?v=515" defer></script>
+  <script src="/api-config.js?v=515" defer></script>
+  <script src="/app.js?v=515" defer></script>
 </head>
 <body data-page="registro" class="app-booting">
   <div class="computer-block" id="computerBlock" role="alertdialog">
@@ -154,6 +157,9 @@
                     <span>Aún no tenemos registros</span>
                   </div>
                 </div>
+                <button type="button" class="harvest-scan-btn" id="btnScanWorkerQr" aria-label="Escanear carnet QR" title="Escanear carnet QR">
+                  <span data-icon="camera"></span>
+                </button>
                 <button type="button" class="harvest-users-btn" id="btnManualWorker" aria-label="Agregar trabajador que no está en la base">
                   <span data-icon="users"></span>
                 </button>
@@ -168,7 +174,7 @@
                 </label>
                 <label class="harvest-worker-name">
                   <span>Nombres y apellidos</span>
-                  <input id="harvestWorkerName" placeholder="ACTUALIZADO" autocomplete="off" disabled />
+                  <input id="harvestWorkerName" placeholder="ACTUALIZADO" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="80" disabled />
                 </label>
                 <button type="submit" aria-label="Agregar trabajador">
                   <span data-icon="plus"></span>
@@ -185,7 +191,15 @@
                 <small>CONTROL DE JARRAS</small>
                 <h2>Registro por trabajador</h2>
               </div>
-              <span class="harvest-count" id="harvestWorkerCount">0</span>
+              <button
+                type="button"
+                class="harvest-jar-scan-btn"
+                id="btnScanJarCountQr"
+                aria-label="Escanear QR para sumar jarras"
+                title="Escanear y sumar jarras"
+              >
+                <span data-icon="camera"></span>
+              </button>
             </div>
             <div class="harvest-table-search-wrap" id="harvestTableSearchWrap">
               <label class="check-pick-search harvest-table-search-field">
@@ -443,7 +457,7 @@
             </label>
             <label>
               <span>Nombres y apellidos</span>
-              <input id="manualWorkerName" type="text" maxlength="80" placeholder="Nombre completo" autocomplete="off" required />
+              <input id="manualWorkerName" type="text" maxlength="80" placeholder="NOMBRE COMPLETO" autocomplete="off" autocapitalize="characters" spellcheck="false" required />
             </label>
             <button type="submit" class="btn btn-primary btn-block">
               Registrar
@@ -675,6 +689,48 @@
           <div class="check-pick-list" id="readyFilesList"></div>
           <button type="button" class="btn btn-ghost btn-block" id="btnReadyFilesGo">Enviar los que marqué</button>
         </section>
+      </div>
+
+      <div class="worker-qr-overlay" id="workerQrOverlay" hidden>
+        <div class="worker-qr-card" role="dialog" aria-modal="true" aria-labelledby="workerQrTitle">
+          <div class="worker-qr-head">
+            <div>
+              <small id="workerQrKicker">CARNET QR</small>
+              <h2 id="workerQrTitle">Escanear trabajador</h2>
+            </div>
+            <button type="button" id="btnCloseWorkerQr" aria-label="Cerrar">
+              <span data-icon="x"></span>
+            </button>
+          </div>
+          <div class="worker-qr-frame">
+            <video id="workerQrVideo" playsinline muted></video>
+            <canvas id="workerQrCanvas" hidden></canvas>
+          </div>
+          <p class="worker-qr-msg" id="workerQrMsg">Apunte al carnet · se agrega solo</p>
+          <div class="worker-qr-qty" id="workerQrQtyBox" hidden>
+            <label class="worker-qr-qty-label" for="workerQrQtyInput">
+              Cantidad de jarras
+            </label>
+            <div class="worker-qr-qty-row">
+              <input
+                id="workerQrQtyInput"
+                type="number"
+                inputmode="numeric"
+                min="1"
+                max="9999"
+                step="1"
+                placeholder="Ej. 15"
+                autocomplete="off"
+                aria-label="Cantidad de jarras a sumar"
+              />
+              <button type="button" class="btn btn-primary" id="btnWorkerQrQtyAdd">
+                Sumar
+              </button>
+            </div>
+            <p class="worker-qr-qty-hint" id="workerQrQtyHint">Escanee el fotocheck y escriba el total</p>
+          </div>
+          <button type="button" class="btn btn-ghost btn-block" id="btnStopWorkerQr">Cerrar cámara</button>
+        </div>
       </div>
 
       <div class="toast" id="toast" hidden></div>

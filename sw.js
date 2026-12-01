@@ -1,9 +1,7 @@
-const CACHE = "qb-supervisores-v491";
+const CACHE = "qb-supervisores-v524";
 const CORE_ASSETS = [
   "/",
   "/index.html",
-  "/inicio/",
-  "/inicio/index.html",
   "/vinculo/",
   "/vinculo/index.html",
   "/registro/",
@@ -15,6 +13,7 @@ const CORE_ASSETS = [
   "/app.js",
   "/icons.js",
   "/manifest.json",
+  "/version.json",
   "/assets/logo-qberries.png",
   "/assets/icon-192.png",
   "/assets/icon-512.png",
@@ -24,6 +23,8 @@ const CORE_ASSETS = [
   "/data/grupos-licapa.json",
   "/data/trabajadores.json",
   "/vendor/jsQR.min.js",
+  "/vendor/scanner.js",
+  "/vendor/voice.js",
   "/vendor/sweetalert2.all.min.js",
 ];
 /** Excel/PDF/QR: solo bajo demanda (más liviano al abrir). El fetch las guarda en caché. */
@@ -106,7 +107,41 @@ self.addEventListener("message", (event) => {
   }
   if (type === "REFRESH_CACHE") {
     event.waitUntil(refreshCachedAssets());
+    return;
   }
+  if (type === "SHOW_NOTIFICATION") {
+    const title = String(event.data?.title || "Q Berries");
+    const body = String(event.data?.body || "");
+    const tag = String(event.data?.tag || "qb-upload");
+    event.waitUntil(
+      self.registration
+        .showNotification(title, {
+          body,
+          tag,
+          renotify: true,
+          icon: "/assets/icon-192.png",
+          badge: "/assets/icon-192.png",
+          data: { url: event.data?.url || "/registro/" },
+        })
+        .catch(() => null)
+    );
+  }
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const target = event.notification?.data?.url || "/registro/";
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+      for (const c of clients) {
+        if ("focus" in c) {
+          c.navigate?.(target);
+          return c.focus();
+        }
+      }
+      if (self.clients.openWindow) return self.clients.openWindow(target);
+    })
+  );
 });
 
 function isApi(url) {
@@ -115,6 +150,28 @@ function isApi(url) {
     url.pathname.includes("/api/") ||
     url.hostname.includes("script.google.com") ||
     url.hostname.includes("googleusercontent.com")
+  );
+}
+
+function offlineResponse_(req) {
+  const accept = String(req.headers.get("accept") || "");
+  if (req.mode === "navigate" || accept.includes("text/html")) {
+    return caches.match("/index.html", { ignoreSearch: true }).then((page) => {
+      return (
+        page ||
+        new Response("<!doctype html><title>Sin conexión</title><h1>Sin conexión</h1>", {
+          status: 503,
+          headers: { "Content-Type": "text/html; charset=utf-8" },
+        })
+      );
+    });
+  }
+  return Promise.resolve(
+    new Response("Sin conexión", {
+      status: 503,
+      statusText: "Offline",
+      headers: { "Content-Type": "text/plain; charset=utf-8" },
+    })
   );
 }
 
@@ -138,14 +195,20 @@ self.addEventListener("fetch", (event) => {
   }
 
   event.respondWith(
-    caches.match(req, { ignoreSearch: true }).then((cached) => {
-      const network = fetch(req)
-        .then((res) => {
-          putInCache(req, res);
-          return res;
-        })
-        .catch(() => cached);
-      return cached || network;
-    })
+    (async () => {
+      let cached = null;
+      try {
+        cached = await caches.match(req, { ignoreSearch: true });
+      } catch (_) {
+        cached = null;
+      }
+      try {
+        const res = await fetch(req);
+        if (res) putInCache(req, res);
+        if (res) return res;
+      } catch (_) {}
+      if (cached) return cached;
+      return offlineResponse_(req);
+    })()
   );
 });

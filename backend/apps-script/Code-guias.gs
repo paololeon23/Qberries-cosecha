@@ -29,25 +29,37 @@
  *  Cada ítem trae TODAS las columnas, listas separadas por coma.
  *  GET/POST listarGuias es SOLO LECTURA: no borra, no migra, no toca celdas.
  *
+ * Guías solo guarda DNI+nombre del que registra (payload). Login/clave → Code.gs.
+ *
+ * HOJAS:
+ *  1) DATA-GUIAS      → SUMA TOTAL (1 fila por envío)
+ *  2) DETALLES-GUIAS  → 1 fila por cada guía (FUNDO completo + detalle)
+ *
  * HOJA DATA-GUIAS (cada guardado = UNA FILA NUEVA, se acumula):
  * NOMBRE SUPERVISOR | DNI SUPERVISOR | FECHA | GRUPO LIC | TOTAL JARRAS | TOTAL JABAS |
  * JARRAS DESCARTE | JABAS DESCARTE | FUNDO | LOTES | LOTES DESCARTE | JABAS DESCARTE DISTRIBUCION |
- * N° GUIAS | CANTIDAD GUIAS | REGISTRO MANUAL | HORA SUBIDA | SEND ID
+ * N° GUIAS | CANTIDAD GUIAS | REGISTRO MANUAL | HORA SUBIDA
  * - Cada subida agrega fila (12:00 y 18:00 = 2 filas). No pisa la anterior.
- * - Anti-duplicado: columna SEND ID. El reintento de mañana NO pega otra fila.
- * - 12:00 y 18:00 sí son 2 filas si se guarda dos veces (sendId distinto).
- * - TOTAL JARRAS / TOTAL JABAS / CANTIDAD GUIAS / REGISTRO MANUAL: números (para sumar fácil)
- * - JARRAS DESCARTE: siempre 0 (la app solo registra jabas de descarte)
- * - JABAS DESCARTE: suma total de jabas DESCARTE / DESHIDRATADO. 0 = vacío
- * - LOTES DESCARTE: lotes del descarte en formato LT30-M1-T7, LT29-M1-T7
- * - JABAS DESCARTE DISTRIBUCION: jabas por cada lote (mismo orden), ej. 000012, 000008
- * - CANTIDAD GUIAS = conteo de N° en la lista (exacto)
- * - REGISTRO MANUAL: cantidad manual (aumento o descuento). 0 = vacío / no aplica
- * - FUNDO va junto a LOTES: "Licapa I" | "Licapa I - Licapa II" | "Licapa I - Licapa II - Licapa III"
- * - GRUPO LIC: LIC 01–70 o NO TENGO POR AHORA
+ * - Anti-duplicado interno (caché/properties); NO se guarda SEND ID en el Sheet.
+ *
+ * HOJA DETALLES-GUIAS (detalle · NO es la suma):
+ * FECHA | DNI SUPERVISOR | NOMBRE SUPERVISOR | GRUPO LIC | N° GUIA | MODULO | TURNO |
+ * LOTE | FUNDO | VARIEDAD | JARRAS | JABAS | HORA SUBIDA
+ * - DATA-GUIAS = 1 fila resumen (totales). DETALLES-GUIAS = 1 fila por cada guía.
+ * - FUNDO siempre completo (Licapa I / II / III). N° GUIA texto con ceros (0000002).
+ * - GET listarDetallesGuias → columns[] + keys[] + items[] (contrato estable para web).
  */
 
 var SHEET_NAME = 'DATA-GUIAS';
+/** Nombre exacto de la hoja de detalle (una fila por guía del resumen). */
+var SHEET_DETAIL = 'DETALLES-GUIAS';
+/** Alias por si ya existe con otro nombre. */
+var SHEET_DETAIL_ALIASES = [
+  'detalles de guias',
+  'Detalles Guias',
+  'Detalles de Guias',
+  'DETALLES DE GUIAS'
+];
 
 var HEADERS = [
   'NOMBRE SUPERVISOR',
@@ -65,9 +77,51 @@ var HEADERS = [
   'N° GUIAS',
   'CANTIDAD GUIAS',
   'REGISTRO MANUAL',
-  'HORA SUBIDA',
-  'SEND ID'
+  'HORA SUBIDA'
 ];
+
+/** Una fila = un módulo/turno/lote de una guía · precisión, sin mezclar con DATA-GUIAS */
+var DETAIL_HEADERS = [
+  'FECHA',
+  'DNI SUPERVISOR',
+  'NOMBRE SUPERVISOR',
+  'GRUPO LIC',
+  'N° GUIA',
+  'MODULO',
+  'TURNO',
+  'LOTE',
+  'FUNDO',
+  'VARIEDAD',
+  'JARRAS',
+  'JABAS',
+  'HORA SUBIDA'
+];
+
+/** Claves JSON estables del GET listarDetallesGuias (mismo orden que DETAIL_HEADERS). */
+var DETAIL_KEYS = [
+  'fecha',
+  'supervisorDni',
+  'supervisorNombre',
+  'grupoLic',
+  'numeroGuia',
+  'modulo',
+  'turno',
+  'lote',
+  'fundo',
+  'variedad',
+  'jarras',
+  'jabas',
+  'horaSubida'
+];
+
+/** N° guía como texto con ceros a la izquierda (7 dígitos). */
+function padGuiaNum_(raw) {
+  var d = clean_(raw).replace(/\D/g, '');
+  if (!d) return '';
+  if (d.length > 7) d = d.slice(0, 7);
+  while (d.length < 7) d = '0' + d;
+  return d;
+}
 
 var FUNDO_ORDER_ = ['Licapa I', 'Licapa II', 'Licapa III'];
 
@@ -97,6 +151,15 @@ function doGet(e) {
       });
     }
     if (action === 'listarGuias') {
+      if (String(p.detalle || p.detalles || '') === '1' || String(p.detail || '') === '1') {
+        var listedDet = listarDetallesGuias_(p);
+        return jsonOut_({
+          ok: true,
+          api: 'guias',
+          action: 'listarDetallesGuias',
+          data: listedDet
+        });
+      }
       var listed = listarGuias_(p);
       return jsonOut_({
         ok: true,
@@ -104,6 +167,18 @@ function doGet(e) {
         action: 'listarGuias',
         data: listed
       });
+    }
+    if (action === 'listarDetallesGuias' || action === 'listarDetalles' || action === 'detallesGuias') {
+      var listedDet2 = listarDetallesGuias_(p);
+      return jsonOut_({
+        ok: true,
+        api: 'guias',
+        action: 'listarDetallesGuias',
+        data: listedDet2
+      });
+    }
+    if (action === 'setupDetallesGuias') {
+      return jsonOut_(setupDetallesGuiasSheet_());
     }
     return jsonOut_({ ok: false, api: 'guias', message: 'Acción GET no válida: ' + action });
   } catch (err) {
@@ -131,13 +206,42 @@ function doPost(e) {
       return jsonOut_({ ok: true, api: 'guias', ts: nowIso_() });
     }
     if (action === 'listarGuias') {
-      var listedPost = listarGuias_(mergeListarParams_(body, data));
+      var listParams = mergeListarParams_(body, data);
+      if (
+        String(listParams.detalle || listParams.detalles || body.detalle || '') === '1' ||
+        String(listParams.detail || body.detail || '') === '1'
+      ) {
+        var listedPostDet = listarDetallesGuias_(listParams);
+        return jsonOut_({
+          ok: true,
+          api: 'guias',
+          action: 'listarDetallesGuias',
+          data: listedPostDet
+        });
+      }
+      var listedPost = listarGuias_(listParams);
       return jsonOut_({
         ok: true,
         api: 'guias',
         action: 'listarGuias',
         data: listedPost
       });
+    }
+    if (
+      action === 'listarDetallesGuias' ||
+      action === 'listarDetalles' ||
+      action === 'detallesGuias'
+    ) {
+      var listedPostDet2 = listarDetallesGuias_(mergeListarParams_(body, data));
+      return jsonOut_({
+        ok: true,
+        api: 'guias',
+        action: 'listarDetallesGuias',
+        data: listedPostDet2
+      });
+    }
+    if (action === 'setupDetallesGuias') {
+      return jsonOut_(setupDetallesGuiasSheet_());
     }
     if (action === 'registrarGuias' || action === 'sync_guias_cosecha') {
       var saved = registrarGuias_(data);
@@ -178,8 +282,7 @@ function buildSendId_(d) {
 }
 
 function sendIdCol_() {
-  var i = HEADERS.indexOf('SEND ID');
-  return i >= 0 ? i + 1 : 0;
+  return 0;
 }
 
 /** Propiedades del script: recuerda sendId ~14 días (más que la caché de 6 h). */
@@ -203,24 +306,8 @@ function propsHasSendId_(sendId) {
   }
 }
 
-/**
- * ¿Este sendId ya está en el Sheet?
- * La caché dura 6 h; la columna SEND ID queda para el reintento de mañana.
- */
+/** Ya no se escribe SEND ID en el Sheet; anti-dupe = caché/properties. */
 function sheetHasSendId_(sendId) {
-  sendId = clean_(sendId);
-  if (!sendId || sendId === '||||') return false;
-  var col = sendIdCol_();
-  if (!col) return false;
-  var sh = sheetRead_();
-  var lastRow = sh.getLastRow();
-  if (lastRow < 2) return false;
-  var start = Math.max(2, lastRow - 1999);
-  var n = lastRow - start + 1;
-  var values = sh.getRange(start, col, n, 1).getDisplayValues();
-  for (var i = values.length - 1; i >= 0; i--) {
-    if (clean_(values[i][0]) === sendId) return true;
-  }
   return false;
 }
 
@@ -367,31 +454,93 @@ function registrarGuias_(d) {
   try {
     got = lock.tryLock(8000);
     if (!got) throw new Error('El servidor está ocupado. Intente de nuevo.');
+    var sendIdNow = buildSendId_(d);
     if (isDuplicateSend_(d)) {
-      return {
+      // Total ya guardado antes: si faltan detalles, completarlos.
+      var backfillRows = 0;
+      var backfillErr = '';
+      if (
+        guias.length &&
+        !sheetDetailHasGuias_(
+          clean_(d.fecha || session.fecha) || limaTodayIso_(),
+          supervisorDni,
+          guias
+        )
+      ) {
+        try {
+          backfillRows = saveGuiasDetalles_(
+            d,
+            session,
+            guias,
+            supervisorNombre,
+            supervisorDni,
+            {
+              horaSubida: formatHora_(d.horaGuardado || d.savedAt || new Date())
+            }
+          );
+        } catch (bfErr) {
+          backfillErr = String(bfErr && bfErr.message ? bfErr.message : bfErr).replace(
+            /^Error:\s*/i,
+            ''
+          );
+          try {
+            Logger.log('detalles backfill: ' + backfillErr);
+          } catch (_) {}
+        }
+      }
+      var dupOut = {
         created: false,
         updated: false,
         duplicate: true,
         rows: 0,
-        sendId: buildSendId_(d),
+        detalleRows: backfillRows,
+        sendId: sendIdNow,
         supervisorNombre: supervisorNombre,
         supervisorDni: supervisorDni
       };
+      if (backfillErr) dupOut.detalleError = backfillErr;
+      return dupOut;
     }
     var result = saveGuiasSummary_(d, session, guias, totals, supervisorNombre, supervisorDni);
+    var detailRows = 0;
+    var detailErrMsg = '';
+    try {
+      detailRows = saveGuiasDetalles_(
+        d,
+        session,
+        guias,
+        supervisorNombre,
+        supervisorDni,
+        result
+      );
+    } catch (detErr) {
+      /* La suma ya quedó; el detalle no debe tumbar el guardado */
+      detailRows = 0;
+      detailErrMsg = String(detErr && detErr.message ? detErr.message : detErr).replace(
+        /^Error:\s*/i,
+        ''
+      );
+      try {
+        Logger.log('detalles save: ' + detailErrMsg);
+      } catch (_) {}
+    }
     // Solo después de escribir en el Sheet
     markSendIdDone_(d);
-    return {
+    var out = {
       created: !!result.created,
       updated: !!result.updated,
       duplicate: !!result.duplicate,
       rows: 1,
+      detalleRows: detailRows,
+      sendId: clean_(result.sendId) || sendIdNow,
       fundo: result.fundo || formatFundosSheet_([]),
       grupoLic: normalizeGuidesLic_(d.grupoLic || session.grupoLic),
       cantidadGuias: number_(result.cantidadGuias),
       supervisorNombre: supervisorNombre,
       supervisorDni: supervisorDni
     };
+    if (detailErrMsg) out.detalleError = detailErrMsg;
+    return out;
   } finally {
     if (got) {
       try {
@@ -525,7 +674,7 @@ function saveGuiasSummary_(d, session, guias, totals, supervisorNombre, supervis
 
   for (var i = 0; i < guias.length; i++) {
     var g = guias[i] || {};
-    var numGuia = clean_(g.numeroGuia).replace(/\D/g, '');
+    var numGuia = padGuiaNum_(g.numeroGuia);
     var j = number_(g.jarras);
     var b = number_(g.jabas);
     if (!numGuia && !clean_(g.lote) && !(j > 0) && !(b > 0)) continue;
@@ -619,6 +768,9 @@ function saveGuiasSummary_(d, session, guias, totals, supervisorNombre, supervis
     descarteJabas = descartePack.totalJabas;
   }
 
+  var horaSubida = formatHora_(d.horaGuardado || d.savedAt || new Date());
+  var sendId = buildSendId_(d);
+
   var row = [
     supervisorNombre,
     supervisorDni,
@@ -635,22 +787,323 @@ function saveGuiasSummary_(d, session, guias, totals, supervisorNombre, supervis
     numerosTxt,
     cantidadGuias,
     ajuste, // REGISTRO MANUAL (aumento o descuento)
-    formatHora_(d.horaGuardado || d.savedAt || new Date()),
-    buildSendId_(d)
+    horaSubida
   ];
 
   var sh = sheet_();
   var newRow = sh.getLastRow() + 1;
   sh.getRange(newRow, 1, 1, HEADERS.length).setValues([row]);
   sh.getRange(newRow, 2).setNumberFormat('@').setValue(String(supervisorDni));
-  var sendCol = sendIdCol_();
-  if (sendCol) sh.getRange(newRow, sendCol).setNumberFormat('@');
   return {
     created: true,
     updated: false,
     duplicate: false,
     fundo: fundoTxt,
-    cantidadGuias: cantidadGuias
+    cantidadGuias: cantidadGuias,
+    sendId: sendId,
+    horaSubida: horaSubida
+  };
+}
+
+/**
+ * Guarda UNA fila por cada guía del resumen (todos los inputs).
+ * 3 filas en la app → 3 filas en DETALLES-GUIAS.
+ */
+function saveGuiasDetalles_(d, session, guias, supervisorNombre, supervisorDni, result) {
+  d = d || {};
+  session = session || {};
+  guias = Array.isArray(guias) ? guias : [];
+  result = result || {};
+
+  var fecha =
+    clean_(d.fecha || session.fecha) ||
+    Utilities.formatDate(new Date(), 'America/Lima', 'yyyy-MM-dd');
+  var grupoLic = normalizeGuidesLic_(d.grupoLic || session.grupoLic);
+  var horaSubida =
+    clean_(result.horaSubida) || formatHora_(d.horaGuardado || d.savedAt || new Date());
+  var defaultFundo = normalizeFundo_(d.fundo || session.fundo) || 'Licapa I';
+
+  var rows = [];
+  for (var i = 0; i < guias.length; i++) {
+    var g = guias[i] || {};
+    var numGuia = padGuiaNum_(g.numeroGuia);
+    var j = number_(g.jarras);
+    var b = number_(g.jabas);
+    var loteNum = clean_(g.lote).replace(/^Q/i, '');
+    var variedad = clean_(g.variedad);
+    // FUNDO siempre completo — nunca vacío ni "I"/"II"
+    var fundoG = normalizeFundo_(g.fundo || defaultFundo) || defaultFundo;
+
+    if (!numGuia && !loteNum && !(j > 0) && !(b > 0)) continue;
+
+    var modRaw = clean_(g.modulo).toUpperCase();
+    var moduloOut = '';
+    if (modRaw) {
+      moduloOut = modRaw.indexOf('M') === 0 ? modRaw : 'M' + modRaw.replace(/\D/g, '');
+    }
+    var turnoDigits = clean_(g.turno).replace(/^T/i, '').replace(/\D/g, '');
+    var turnoOut = turnoDigits ? 'T' + turnoDigits : '';
+    // LOTE solo el número (ej. 3), no LT3-M1-T1
+    var loteSolo = loteNum.replace(/^LT/i, '').replace(/-M.*$/i, '').trim();
+    if (!loteSolo) loteSolo = loteNum;
+
+    rows.push([
+      fecha,
+      String(supervisorDni),
+      supervisorNombre,
+      grupoLic,
+      numGuia,
+      moduloOut,
+      turnoOut,
+      loteSolo,
+      fundoG,
+      variedad,
+      j,
+      b,
+      horaSubida
+    ]);
+  }
+
+  if (!rows.length) return 0;
+
+  var sh = sheetDetail_();
+  var startRow = Math.max(2, sh.getLastRow() + 1);
+  var guiaCol = DETAIL_HEADERS.indexOf('N° GUIA') + 1;
+  var fundoCol = DETAIL_HEADERS.indexOf('FUNDO') + 1;
+  // Texto ANTES de setValues (ceros N° GUIA + DNI + FUNDO)
+  sh.getRange(startRow, 2, rows.length, 1).setNumberFormat('@');
+  if (guiaCol > 0) sh.getRange(startRow, guiaCol, rows.length, 1).setNumberFormat('@');
+  if (fundoCol > 0) sh.getRange(startRow, fundoCol, rows.length, 1).setNumberFormat('@');
+  // getRange(row, col, numRows, numCols) — 3er arg = cantidad de filas
+  sh.getRange(startRow, 1, rows.length, DETAIL_HEADERS.length).setValues(rows);
+  return rows.length;
+}
+
+/** ¿Ya hay en detalles las mismas N° guía (fecha + DNI)? Evita duplicar backfill. */
+function sheetDetailHasGuias_(fecha, supervisorDni, guias) {
+  fecha = normalizeFechaRow_(fecha) || limaTodayIso_();
+  supervisorDni = digits_(supervisorDni);
+  guias = Array.isArray(guias) ? guias : [];
+  var want = {};
+  var wantCount = 0;
+  for (var i = 0; i < guias.length; i++) {
+    var n = padGuiaNum_(guias[i] && guias[i].numeroGuia);
+    if (!n || want[n]) continue;
+    want[n] = true;
+    wantCount++;
+  }
+  if (!wantCount || !supervisorDni) return false;
+  var sh;
+  try {
+    sh = sheetDetailRead_();
+  } catch (_) {
+    return false;
+  }
+  var lastRow = sh.getLastRow();
+  if (lastRow < 2) return false;
+  var width = Math.max(DETAIL_HEADERS.length, sh.getLastColumn());
+  var dataRows = lastRow - 1;
+  var data = sh.getRange(2, 1, dataRows, width).getDisplayValues();
+  var found = 0;
+  for (var r = 0; r < data.length; r++) {
+    if (normalizeFechaRow_(data[r][0]) !== fecha) continue;
+    if (digits_(data[r][1]) !== supervisorDni) continue;
+    var guiaIdx = DETAIL_HEADERS.indexOf('N° GUIA');
+    if (guiaIdx < 0) guiaIdx = 4;
+    var num = padGuiaNum_(data[r][guiaIdx]);
+    if (want[num]) {
+      found++;
+      delete want[num];
+    }
+  }
+  return found >= wantCount;
+}
+
+function findDetailSheet_(ss, canRename) {
+  var sh = ss.getSheetByName(SHEET_DETAIL);
+  if (sh) return sh;
+  for (var i = 0; i < SHEET_DETAIL_ALIASES.length; i++) {
+    sh = ss.getSheetByName(SHEET_DETAIL_ALIASES[i]);
+    if (!sh) continue;
+    if (canRename) {
+      try {
+        sh.setName(SHEET_DETAIL);
+      } catch (_) {}
+    }
+    return sh;
+  }
+  return null;
+}
+
+function sheetDetail_() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw new Error('No hay spreadsheet activo. Abre el Sheet de Guías.');
+  var sh = findDetailSheet_(ss, true);
+  if (!sh) sh = ss.insertSheet(SHEET_DETAIL);
+  ensureDetailHeaders_(sh);
+  return sh;
+}
+
+function sheetDetailRead_() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw new Error('No hay spreadsheet activo. Abre el Sheet de Guías.');
+  var sh = findDetailSheet_(ss, false);
+  if (!sh) throw new Error('No existe la hoja ' + SHEET_DETAIL);
+  return sh;
+}
+
+function ensureDetailHeaders_(sh) {
+  var lastRow = sh.getLastRow();
+  var first = lastRow ? clean_(sh.getRange(1, 1).getValue()).toUpperCase() : '';
+  if (!lastRow || !first) {
+    writeDetailHeaders_(sh);
+    return;
+  }
+  if (first !== DETAIL_HEADERS[0].toUpperCase()) {
+    throw new Error('La hoja "' + sh.getName() + '" tiene encabezados incompatibles');
+  }
+  // Sincroniza encabezados (quita columnas viejas / duplicadas)
+  var lastCol = Math.max(sh.getLastColumn(), 1);
+  var headers = sh.getRange(1, 1, 1, lastCol).getDisplayValues()[0];
+  var needRewrite = lastCol > DETAIL_HEADERS.length || headers.length < DETAIL_HEADERS.length;
+  for (var i = 0; i < DETAIL_HEADERS.length; i++) {
+    if (clean_(headers[i]).toUpperCase() !== DETAIL_HEADERS[i].toUpperCase()) {
+      needRewrite = true;
+      break;
+    }
+  }
+  var seen = {};
+  for (var j = 0; j < headers.length; j++) {
+    var h = clean_(headers[j]).toUpperCase();
+    if (!h) continue;
+    if (h === 'HORA RECOJO' || h === 'SEND ID' || h === 'COD LOTE') needRewrite = true;
+    if (seen[h]) needRewrite = true; // p.ej. HORA SUBIDA duplicada
+    seen[h] = true;
+  }
+  if (needRewrite) writeDetailHeaders_(sh);
+  else stripObsoleteHeaders_(sh);
+}
+
+function writeDetailHeaders_(sh) {
+  sh.getRange(1, 1, 1, DETAIL_HEADERS.length).setValues([DETAIL_HEADERS]);
+  sh.setFrozenRows(1);
+  sh.getRange(1, 1, 1, DETAIL_HEADERS.length)
+    .setFontWeight('bold')
+    .setBackground('#e00b29')
+    .setFontColor('#ffffff');
+  // Borra encabezados huérfanos a la derecha (ej. 2.ª HORA SUBIDA)
+  var lastCol = Math.max(sh.getLastColumn(), DETAIL_HEADERS.length);
+  if (lastCol > DETAIL_HEADERS.length) {
+    sh.getRange(1, DETAIL_HEADERS.length + 1, 1, lastCol).clearContent().clearFormat();
+  }
+  stripObsoleteHeaders_(sh);
+}
+
+function setupDetallesGuiasSheet_() {
+  var sh = sheetDetail_();
+  return {
+    ok: true,
+    api: 'guias',
+    action: 'setupDetallesGuias',
+    sheet: sh.getName(),
+    headers: DETAIL_HEADERS.slice(),
+    rows: Math.max(0, sh.getLastRow() - 1)
+  };
+}
+
+/**
+ * Lista filas de DETALLES-GUIAS (misma lógica de fechas que listarGuias).
+ */
+function listarDetallesGuias_(params) {
+  params = params || {};
+  var filter = collectFechas_(params);
+  var dniFilter = digits_(params.dni);
+  var limit = Math.min(5000, Math.max(1, number_(params.limit) || 1000));
+
+  var sh;
+  try {
+    sh = sheetDetailRead_();
+  } catch (_) {
+    return {
+      fecha: filter.fechaHasta || limaTodayIso_(),
+      fechas: filter.fechas,
+      fechaDesde: filter.fechaDesde,
+      fechaHasta: filter.fechaHasta,
+      count: 0,
+      matched: 0,
+      scanned: 0,
+      limit: limit,
+      sheet: SHEET_DETAIL,
+      columns: DETAIL_HEADERS.slice(),
+      keys: DETAIL_KEYS.slice(),
+      items: []
+    };
+  }
+
+  var lastRow = sh.getLastRow();
+  if (lastRow < 2) {
+    return {
+      fecha: filter.fechaHasta || limaTodayIso_(),
+      fechas: filter.fechas,
+      fechaDesde: filter.fechaDesde,
+      fechaHasta: filter.fechaHasta,
+      count: 0,
+      matched: 0,
+      scanned: 0,
+      limit: limit,
+      sheet: sh.getName(),
+      columns: DETAIL_HEADERS.slice(),
+      keys: DETAIL_KEYS.slice(),
+      items: []
+    };
+  }
+
+  var width = Math.max(DETAIL_HEADERS.length, sh.getLastColumn());
+  var dataRows = lastRow - 1;
+  var data = sh.getRange(2, 1, dataRows, width).getDisplayValues();
+  var items = [];
+  var matched = 0;
+  for (var i = data.length - 1; i >= 0; i--) {
+    var row = data[i];
+    var rowFecha = normalizeFechaRow_(row[0]);
+    if (!filter.set[rowFecha]) continue;
+    var rowDni = digits_(row[1]);
+    if (dniFilter && rowDni.indexOf(dniFilter) < 0) continue;
+    matched++;
+    if (items.length >= limit) continue;
+    items.push({
+      fecha: rowFecha,
+      supervisorDni: rowDni,
+      supervisorNombre: clean_(row[2]).toUpperCase(),
+      grupoLic: clean_(row[3]),
+      numeroGuia: padGuiaNum_(row[4]) || clean_(row[4]),
+      modulo: clean_(row[5]),
+      turno: clean_(row[6]),
+      lote: clean_(row[7]),
+      fundo: normalizeFundo_(row[8]) || clean_(row[8]) || 'Licapa I',
+      variedad: clean_(row[9]),
+      jarras: number_(row[10]),
+      jabas: number_(row[11]),
+      horaSubida: clean_(row[12]),
+      rowNum: i + 2,
+      subido: true
+    });
+  }
+
+  return {
+    fecha: filter.fechaHasta || limaTodayIso_(),
+    fechas: filter.fechas,
+    fechaDesde: filter.fechaDesde,
+    fechaHasta: filter.fechaHasta,
+    count: items.length,
+    matched: matched,
+    scanned: data.length,
+    limit: limit,
+    truncated: matched > items.length,
+    sheet: sh.getName(),
+    columns: DETAIL_HEADERS.slice(),
+    keys: DETAIL_KEYS.slice(),
+    items: items
   };
 }
 
@@ -867,7 +1320,6 @@ function listarGuias_(params) {
         cantidadGuias: number_(row[13]),
         registroManual: number_(row[14]),
         horaSubida: clean_(row[15]),
-        sendId: clean_(row[16]),
         rowNum: i + 2,
         subido: true
       });
@@ -924,7 +1376,7 @@ function sheetRead_() {
   return sh;
 }
 
-/** Escritura (registrarGuias). No borra filas; solo completa encabezado SEND ID si falta. */
+/** Escritura (registrarGuias). No borra filas de datos. */
 function sheet_() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) throw new Error('No hay spreadsheet activo. Abre el Sheet de Guías.');
@@ -942,18 +1394,20 @@ function headersMatchWanted_(headers) {
   return true;
 }
 
-/**
- * Completa SEND ID en el encabezado si falta. NUNCA borra ni reescribe filas.
- */
-function ensureSendIdHeader_(sh) {
+/** Quita encabezados viejos que ya no usamos (no borra filas de datos). */
+function stripObsoleteHeaders_(sh) {
+  var drop = { 'SEND ID': true, 'HORA RECOJO': true, 'COD LOTE': true };
   var lastCol = Math.max(sh.getLastColumn(), 1);
   var headers = sh.getRange(1, 1, 1, lastCol).getDisplayValues()[0];
   for (var i = 0; i < headers.length; i++) {
-    if (clean_(headers[i]).toUpperCase() === 'SEND ID') return;
+    if (drop[clean_(headers[i]).toUpperCase()]) {
+      sh.getRange(1, i + 1).clearContent().clearFormat();
+    }
   }
-  var col = HEADERS.indexOf('SEND ID') + 1;
-  if (col < 1) return;
-  sh.getRange(1, col).setValue('SEND ID').setFontWeight('bold').setBackground('#e00b29').setFontColor('#ffffff');
+}
+
+function stripSendIdHeader_(sh) {
+  stripObsoleteHeaders_(sh);
 }
 
 function styleHeaders_(sh) {
@@ -966,9 +1420,8 @@ function styleHeaders_(sh) {
   if (sh.getLastRow() >= 2) {
     var dniRows = Math.max(0, sh.getLastRow() - 1);
     sh.getRange(2, 2, dniRows, 1).setNumberFormat('@');
-    var sendCol = sendIdCol_();
-    if (sendCol) sh.getRange(2, sendCol, dniRows, 1).setNumberFormat('@');
   }
+  stripSendIdHeader_(sh);
 }
 
 function ensureHeaders_(sh) {
@@ -981,7 +1434,7 @@ function ensureHeaders_(sh) {
   if (first !== HEADERS[0].toUpperCase()) {
     throw new Error('La hoja "' + sh.getName() + '" tiene encabezados incompatibles');
   }
-  ensureSendIdHeader_(sh);
+  stripSendIdHeader_(sh);
 }
 
 function writeHeaders_(sh) {
