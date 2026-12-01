@@ -159,6 +159,9 @@
         if (action === 'verificarAcceso') {
           return jsonOut_(verificarAcceso_(p.dni || p.DNI, p.pin || p.password || p.clave));
         }
+        if (action === 'estadoCuenta' || action === 'checkUsuarioActivo') {
+          return jsonOut_(estadoCuenta_(p.dni || p.DNI));
+        }
         if (action === 'setPassword' || action === 'cambiarPassword') {
           return jsonOut_(
             setPassword_(
@@ -359,6 +362,11 @@
               data.dni || body.dni || data.DNI,
               data.pin || body.pin || data.password || body.password || data.clave || body.clave
             )
+          );
+        }
+        if (action === 'estadoCuenta' || action === 'checkUsuarioActivo') {
+          return jsonOut_(
+            estadoCuenta_(data.dni || body.dni || data.DNI || body.DNI)
           );
         }
         if (action === 'setPassword' || action === 'cambiarPassword') {
@@ -1866,6 +1874,52 @@
 
     function verificarAdminPinOnly_(src) {
       return loginPanel_(src || {});
+    }
+
+    /**
+     * PWA: ¿sigue activa la cuenta? (sin contraseña).
+     * Si admin desactiva → activo:false / inactive:true.
+     */
+    function estadoCuenta_(dniRaw) {
+      var dni = digits_(dniRaw);
+      if (!dni || dni.length < 8) {
+        return { ok: false, api: 'supervisores', error: 'DNI inválido' };
+      }
+      try {
+        var sheet = ensureAccessSheet_();
+        var row = findAccessRow_(sheet, dni);
+        if (row < 0) {
+          return {
+            ok: true,
+            api: 'supervisores',
+            dni: dni,
+            activo: false,
+            inactive: true,
+            missing: true
+          };
+        }
+        var activo = true;
+        try {
+          activo = parseActivoFlag_(
+            sheet.getRange(row, accessActivoCol_(sheet)).getValue()
+          );
+        } catch (_) {
+          activo = true;
+        }
+        return {
+          ok: true,
+          api: 'supervisores',
+          dni: dni,
+          activo: !!activo,
+          inactive: !activo
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          api: 'supervisores',
+          error: String((err && err.message) || err || 'error')
+        };
+      }
     }
 
     function setUsuarioActivo_(src) {

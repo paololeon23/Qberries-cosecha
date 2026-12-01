@@ -41,7 +41,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v541";
+  const APP_VERSION = "v543";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -2195,6 +2195,8 @@
     versionUpdatePending: false,
     versionReloadTimer: 0,
     pendingRemoteVersion: "",
+    /** Admin desactivó la cuenta → cerrando sesión. */
+    accountDisabledPending: false,
     camStream: /** @type {MediaStream|null} */ (null),
     camTimer: 0,
     workerQrStream: /** @type {MediaStream|null} */ (null),
@@ -4157,6 +4159,84 @@
       showSecurityLogin("", { force: true });
     } else {
       goTo("scan", true);
+    }
+  }
+
+  /**
+   * Admin desactivó la cuenta → notificación + cierre de sesión en la PWA.
+   */
+  function forceAccountDisabledLogout_() {
+    if (state.accountDisabledPending) return;
+    state.accountDisabledPending = true;
+    const title = "Cuenta desactivada";
+    const body =
+      "Ya no trabaja en Q Berries. Su cuenta fue desactivada. Se cierra la sesión.";
+    try {
+      notifyUser(title, body, {
+        tag: "qb-account-disabled",
+        url: "/index.html",
+      });
+    } catch {
+      /* ignore */
+    }
+    toast(body);
+    try {
+      window.QBVoice?.speak?.(
+        "Cuenta desactivada. Ya no trabaja en Q Berries.",
+        { force: true }
+      );
+    } catch {
+      /* ignore */
+    }
+    try {
+      stopWorkerQrCamera?.();
+    } catch {
+      /* ignore */
+    }
+    try {
+      stopCamera?.();
+    } catch {
+      /* ignore */
+    }
+    // Breve para que vea el aviso; luego logout total
+    setTimeout(() => {
+      try {
+        lock();
+      } catch {
+        /* ignore */
+      }
+      try {
+        showSecurityLogin(
+          "Cuenta desactivada · ya no trabaja en Q Berries",
+          { force: true }
+        );
+      } catch {
+        goTo("scan", true);
+      }
+      state.accountDisabledPending = false;
+    }, 900);
+  }
+
+  /** Consulta Code.gs: si ACTIVO=false, echa de la PWA. */
+  async function checkAccountActive_() {
+    if (!navigator.onLine) return;
+    if (state.accountDisabledPending) return;
+    if (state.versionUpdatePending) return;
+    const dni =
+      authenticatedDni() ||
+      String(state.identity?.dni || getIdentity()?.dni || "").replace(/\D/g, "");
+    if (!dni || dni.length < 8) return;
+    // Solo con sesión abierta
+    if (!(hasQrLogin() || (authenticatedDni() && authenticatedToken()))) return;
+    if (!scriptSupervisoresUrl()) return;
+    try {
+      const data = await postSupervisoresToAppsScript("estadoCuenta", { dni });
+      if (!data || data.ok === false) return; // error de red/servidor → no expulsar
+      if (data.inactive === true || data.activo === false || data.missing === true) {
+        forceAccountDisabledLogout_();
+      }
+    } catch {
+      /* ignore */
     }
   }
 
@@ -14504,10 +14584,15 @@
       if (!justUpdated && !versionReloadCooldownActive_()) {
         checkCloudVersion().catch(() => {});
       }
+      // Cuenta activa: si admin desactiva → notifica y cierra sesión
+      if (!justUpdated) {
+        checkAccountActive_().catch(() => {});
+      }
       setInterval(() => {
         if (!navigator.onLine || document.hidden) return;
         if (state.versionUpdatePending || versionReloadCooldownActive_()) return;
         checkCloudVersion().catch(() => {});
+        checkAccountActive_().catch(() => {});
       }, 10000);
 
       // Datos en segundo plano (no bloquean UI)
@@ -14593,6 +14678,7 @@
       document.addEventListener("visibilitychange", () => {
         if (document.hidden || !navigator.onLine) return;
         flushPendingUploadsOnReconnect();
+        checkAccountActive_().catch(() => {});
       });
       window.addEventListener("offline", () => {
         state.online = false;
