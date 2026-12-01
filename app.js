@@ -40,7 +40,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v528";
+  const APP_VERSION = "v531";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -1195,6 +1195,8 @@
 
   function isComputerScreen() {
     try {
+      // Local (npm start / Live Server): permitir PC para pruebas
+      if (isLocalDev()) return false;
       const cap = window.Capacitor?.getPlatform?.() || "";
       if (cap === "ios" || cap === "android") return false;
       const ua = String(navigator.userAgent || "");
@@ -1233,8 +1235,12 @@
 
   function syncComputerBlock() {
     const blocked = isComputerScreen();
-    document.documentElement.classList.toggle("is-computer", blocked);
-    if (blocked) ensureComputerBlock();
+    if (!blocked) {
+      document.documentElement.classList.remove("is-computer");
+      return;
+    }
+    document.documentElement.classList.add("is-computer");
+    ensureComputerBlock();
   }
 
   function applyPlatformClass() {
@@ -5168,61 +5174,33 @@
   }
 
   async function afterQrLogin(identity, authToken) {
-    showSessionBootLoader(identity);
-    persistSessionBoot(identity?.nombre, 12);
+    // Entrada rápida: sin barra de % ni recarga completa (evita pestañeo).
     try {
-      updateSessionBootProgress(12);
-      await tick(90);
       clearLoggedOutFlag();
       setIdentity(identity);
       saveAuthenticatedSession(identity, authToken || authenticatedToken());
       state.pendingIdentity = null;
       sessionStorage.setItem(SESSION_KEY, "1");
+      document.documentElement.classList.add("has-session");
+      document.body.classList.remove("app-booting");
+      document.body.classList.add("app-ready");
       bindSessionToIdentity(identity.dni);
-
-      updateSessionBootProgress(34);
-      persistSessionBoot(identity?.nombre, 34);
-      await tick(110);
       loadSessionWorkers();
       seedSessionWorkersFromHarvest();
+      clearSessionBootStorage();
+      hideSessionBootLoader(true);
+      stopCamera();
 
-      updateSessionBootProgress(58);
-      persistSessionBoot(identity?.nombre, 58);
-      await tick(110);
       if (navigator.onLine) {
         detectNetlify(1500).catch(() => {});
       }
 
-      updateSessionBootProgress(76);
-      persistSessionBoot(identity?.nombre, 76);
-      await tick(90);
+      const page =
+        SESSION_FORM_ENABLED && needsVinculo(identity) ? "vinculo" : "registro";
 
-      updateSessionBootProgress(92);
-      persistSessionBoot(identity?.nombre, 92);
-      await tick(80);
-
-      stopCamera();
-      if (!SESSION_FORM_ENABLED) {
-        updateSessionBootProgress(100);
-        persistSessionBoot(identity?.nombre, 100);
-        await tick(180);
-        goTo("registro", false);
-        return;
-      }
-      if (needsVinculo(identity)) {
-        updateSessionBootProgress(100);
-        persistSessionBoot(identity?.nombre, 100);
-        await tick(180);
-        goTo("vinculo", false);
-        return;
-      }
-
-      updateSessionBootProgress(100);
-      await tick(200);
-      showMainFlow();
-      hideSessionBootLoader(true);
-      clearSessionBootStorage();
-      toast(`Sesión · ${identity.nombre}`);
+      // Prefetch shell y cambiar en el mismo documento (sin location.href)
+      await warmTabShells(false).catch(() => {});
+      goTo(page, false, { tabSwitch: true });
     } catch (err) {
       hideSessionBootLoader(true);
       clearSessionBootStorage();
@@ -12805,12 +12783,12 @@
     } catch {
       /* ignore */
     }
-    // Siempre consultar Netlify (CLOUD_ORIGIN) + local
     const stamp = Date.now();
-    const urls = [
-      `${CLOUD_ORIGIN}/version.json?_=${stamp}`,
-      `/version.json?_=${stamp}`,
-    ];
+    // Mismo origen siempre. CLOUD_ORIGIN solo en APK (evita CORS en 127.0.0.1).
+    const urls = [`/version.json?_=${stamp}`];
+    if (isNativeApp()) {
+      urls.unshift(`${CLOUD_ORIGIN}/version.json?_=${stamp}`);
+    }
     for (const url of urls) {
       try {
         const remote = await fetchRemoteVersion_(url);
@@ -12831,6 +12809,21 @@
       return false;
     }
 
+    // Preferir ping directo a Code.gs (sin Netlify Functions / sin API_TOKEN)
+    if (scriptSupervisoresUrl()) {
+      try {
+        const data = await postSupervisoresToAppsScript("ping", {});
+        const ok = data?.ok === true;
+        state.netlifyReady = ok;
+        state.cloudApi = ok;
+        return ok;
+      } catch {
+        state.netlifyReady = false;
+        state.cloudApi = false;
+        return false;
+      }
+    }
+
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
     const timer = ctrl
       ? setTimeout(() => ctrl.abort(), Math.max(1200, timeoutMs || 3500))
@@ -12839,17 +12832,16 @@
       const res = await fetch(API.sync, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "ping", pin: sessionPin() || "" }),
+        body: JSON.stringify({ action: "ping" }),
         signal: ctrl ? ctrl.signal : undefined,
       });
-      if (res.status === 405) {
+      if (res.status === 405 || res.status === 404) {
         state.netlifyReady = false;
         state.cloudApi = false;
         return false;
       }
-      state.netlifyReady =
-        res.status === 200 || res.status === 401 || res.status === 500 || res.status === 502;
-      state.cloudApi = res.status !== 404 && res.status !== 405;
+      state.netlifyReady = res.status === 200;
+      state.cloudApi = res.status === 200;
       if (res.status === 200) {
         await res.json().catch(() => ({}));
       }

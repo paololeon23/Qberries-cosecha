@@ -201,11 +201,8 @@ body.app-tab-switch .app-topnav {
   animation: none !important;
 }
 body.app-tab-switch .phone {
-  pointer-events: none; /* evita doble toque mientras cambia */
-  background: #ffffff;
-}
-body.app-tab-switch .app-topnav {
   pointer-events: auto;
+  background: #ffffff;
 }
 /* Durante navegación: bloquea toques sin blanquear la pantalla (evita pestañeo). */
 body.app-navigating:not(.app-tab-switch) .phone {
@@ -2336,7 +2333,10 @@ body.version-modal-open {
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: safe center;
   justify-content: center;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   padding: max(20px, calc(10px + var(--safe-t))) 18px max(20px, calc(12px + var(--safe-b)));
 }
 body[data-page="scan"] .security-screen.auth-login-screen,

@@ -171,15 +171,27 @@ export async function handler(event) {
   }
 
   const action = String(body.action || "registrarVinculo").trim();
+  // Ping liviano: no exige API_TOKEN (la app ya va directo a Code.gs)
+  if (action === "ping") {
+    return json(200, {
+      ok: true,
+      api: "sync",
+      mode: apiToken ? "proxy" : "direct",
+      hasScript: !!scriptUrl,
+    });
+  }
   const isGuias =
     action === "registrarGuias" || action === "sync_guias_cosecha";
 
   // Guías usa OTRO Apps Script (no mezcla con vínculos/cosecha)
   const targetUrl = isGuias ? guiasScriptUrl : scriptUrl;
+  // Sin token: la app debe usar Code.gs directo (api-config.js)
   if (!apiToken && !isGuias) {
-    return json(500, {
+    return json(200, {
       ok: false,
-      error: "API_TOKEN no configurado en Netlify",
+      code: "DIRECT_ONLY",
+      error:
+        "Proxy sin API_TOKEN. Use envío directo a Apps Script (QB_SCRIPT.SUPERVISORES).",
     });
   }
   if (!targetUrl) {

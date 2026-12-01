@@ -13,17 +13,17 @@
   <link rel="apple-touch-icon" href="/assets/icon-192.png" sizes="192x192" />
   <title>QBerries · Guías en campo</title>
   <script>
-    (function(){try{var w=window.innerWidth||0;if(w<=1024)return;var t=Number(navigator.maxTouchPoints||0);var coarse=window.matchMedia("(pointer: coarse)").matches;if((t>0||coarse)&&Math.max(w,window.innerHeight||0)<=1366)return;var ua=navigator.userAgent||"";if(/iPhone|iPod|iPad|Android|Tablet/i.test(ua))return;if(navigator.platform==="MacIntel"&&t>1)return;document.documentElement.classList.add("is-computer");}catch(e){}})();
+    (function(){try{var h=location.hostname||'';if(h==='localhost'||h==='127.0.0.1')return;var w=window.innerWidth||0;if(w<=1024)return;var t=Number(navigator.maxTouchPoints||0);var coarse=window.matchMedia("(pointer: coarse)").matches;if((t>0||coarse)&&Math.max(w,window.innerHeight||0)<=1366)return;var ua=navigator.userAgent||"";if(/iPhone|iPod|iPad|Android|Tablet/i.test(ua))return;if(navigator.platform==="MacIntel"&&t>1)return;document.documentElement.classList.add("is-computer");}catch(e){}})();
   </script>
   <link rel="prefetch" href="/registro/" />
-  <link rel="stylesheet" href="/styles.css?v=515" />
-  <script src="/vendor/sweetalert2.all.min.js?v=515" defer></script>
-  <script src="/vendor/jsQR.min.js?v=515" defer></script>
-  <script src="/vendor/scanner.js?v=515" defer></script>
-  <script src="/vendor/voice.js?v=515" defer></script>
-  <script src="/icons.js?v=515" defer></script>
-  <script src="/api-config.js?v=515" defer></script>
-  <script src="/app.js?v=515" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=531" />
+  <script src="/vendor/sweetalert2.all.min.js?v=531" defer></script>
+  <script src="/vendor/jsQR.min.js?v=531" defer></script>
+  <script src="/vendor/scanner.js?v=531" defer></script>
+  <script src="/vendor/voice.js?v=531" defer></script>
+  <script src="/icons.js?v=531" defer></script>
+  <script src="/api-config.js?v=531" defer></script>
+  <script src="/app.js?v=531" defer></script>
 </head>
 <body data-page="scan" class="app-booting">
   <div class="computer-block" id="computerBlock" role="alertdialog">
@@ -47,6 +47,7 @@
           <h1 id="changePassTitle">Crear contraseña</h1>
           <p class="auth-card-step" id="changePassCopy">Por seguridad cree una contraseña personal</p>
           <form class="auth-form" id="changePassForm" autocomplete="off">
+            <input type="text" name="username" id="changePassUser" autocomplete="username" tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0" />
             <label class="auth-label" for="changePassNew">Nueva contraseña</label>
             <input id="changePassNew" class="auth-input" type="password" name="new-password" placeholder="Letras o números · mín. 6" autocomplete="new-password" inputmode="text" maxlength="32" />
             <label class="auth-label" for="changePassConfirm">Confirmar contraseña</label>
@@ -88,39 +89,9 @@
             <p class="pin-msg" id="secMsg" hidden></p>
             <p class="auth-hint" id="pinHint">Primer ingreso: use su DNI como contraseña. Por seguridad luego la cambiará.</p>
             <p class="muted small auth-status" id="trabCount">Solo supervisores enrolados</p>
-            <button type="button" class="auth-admin-link" id="btnOpenUserAdmin">Administrar usuarios</button>
           </form>
 
           <button type="button" class="hero-logout auth-logout" id="btnSecBack" hidden>Cerrar sesión</button>
-        </div>
-
-        <div class="user-admin-modal" id="userAdminModal" hidden role="dialog" aria-modal="true" aria-labelledby="userAdminTitle">
-          <div class="user-admin-card">
-            <button type="button" class="user-admin-close" id="btnCloseUserAdmin" aria-label="Cerrar">×</button>
-            <h2 id="userAdminTitle">Usuarios · supervisores</h2>
-            <p class="user-admin-copy">Active o desactive el alta libre y registre DNI + nombre.</p>
-
-            <label class="auth-label" for="adminPinInput">PIN administrador</label>
-            <input id="adminPinInput" class="auth-input" type="password" maxlength="32" placeholder="ADMIN_PIN del script" autocomplete="off" />
-
-            <div class="user-admin-toggle-row">
-              <div>
-                <strong>Creación de usuarios</strong>
-                <p class="muted small" id="creacionEstadoLabel">Consultando…</p>
-              </div>
-              <button type="button" class="btn btn-block user-admin-toggle" id="btnToggleCreacion">—</button>
-            </div>
-
-            <hr class="user-admin-sep" />
-
-            <label class="auth-label" for="newUserDni">DNI del supervisor</label>
-            <input id="newUserDni" class="auth-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="8" placeholder="8 dígitos" autocomplete="off" />
-            <label class="auth-label" for="newUserNombre">Nombre completo</label>
-            <input id="newUserNombre" class="auth-input" type="text" maxlength="80" placeholder="Apellidos y nombres" autocomplete="off" />
-            <button type="button" class="btn btn-auth btn-block" id="btnCrearUsuario">Registrar usuario</button>
-            <p class="pin-msg" id="userAdminMsg"></p>
-            <p class="auth-hint">El alta guarda DNI y nombre en ACCESO-SUPERVISORES. Primer ingreso: contraseña = DNI.</p>
-          </div>
         </div>
 
         <!-- Elementos mínimos para no romper app.js (siempre ocultos · sin UI) -->
