@@ -41,7 +41,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v538";
+  const APP_VERSION = "v541";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -3791,8 +3791,9 @@
     );
   }
 
-  /** Login de registro = QR/DNI válido en el listado. Sin esto no hay app. */
+  /** Login de registro = sesión autenticada (no expulsar por catálogo lento). */
   function hasQrLogin() {
+    if (wasLoggedOut()) return false;
     const id = state.identity || getIdentity();
     if (!id?.dni) return false;
     const dni = String(id.dni).replace(/\D/g, "");
@@ -3804,6 +3805,12 @@
       // JSON aún no cargado → no borrar (evita salto a seguridad en refresh)
       if (!Object.keys(state.supervisores || {}).length) {
         state.identity = id;
+        return true;
+      }
+      // Sesión con contraseña válida → mantener aunque el JSON no liste el DNI
+      if (PASSWORD_REQUIRED && authenticatedDni() === dni && authenticatedToken()) {
+        state.identity = id;
+        setIdentity(id);
         return true;
       }
       // Ya vinculado en este celular → mantener sesión aunque falle el catálogo
@@ -11583,6 +11590,10 @@
       // 2) Escanear QR: BarcodeDetector nativo o jsQR de respaldo
       await scanner.startWithStream(video, state.workerQrStream, onCode, onBusy);
       setWorkerQrActivateVisible_(false);
+      window.QBVoice?.unlockVoice?.();
+      if (counting) {
+        window.QBVoice?.speak?.("Listo para contar", { force: true });
+      }
 
       if (msg) {
         msg.textContent = counting
@@ -13040,7 +13051,7 @@
     }
   }
 
-  /** Cierre de sesión + recarga limpia a login (sin congelar teclado). */
+  /** Actualización: cierra sesión y recarga limpia al login. */
   async function forceVersionReload(remoteVersion) {
     clearTimeout(state.versionReloadTimer);
     state.versionUpdatePending = true;
@@ -13048,7 +13059,6 @@
       remoteVersion || state.pendingRemoteVersion || ""
     ).trim();
 
-    // Liberar UI YA (el modal no debe quedar encima del login)
     unlockVersionUi_();
 
     try {
@@ -13081,7 +13091,6 @@
     state.pendingLoginToken = "";
     state.identity = null;
 
-    // Limpieza SW/caché con tope de tiempo (si se cuelga, igual navega)
     const hardReset = (async () => {
       try {
         const regs = await navigator.serviceWorker?.getRegistrations?.();
@@ -13650,15 +13659,18 @@
     on("#btnCopyYesterdayWorkers", "click", copyYesterdayWorkers);
     on("#btnScanWorkerQr", "click", (e) => {
       e.preventDefault();
+      window.QBVoice?.unlockVoice?.();
       startWorkerQrCamera("add");
     });
     on("#btnScanJarCountQr", "click", (e) => {
       e.preventDefault();
+      window.QBVoice?.unlockVoice?.();
       startWorkerQrCamera("count");
     });
     on("#btnWorkerQrActivate", "click", (e) => {
       e.preventDefault();
       e.stopPropagation();
+      window.QBVoice?.unlockVoice?.();
       startWorkerQrCamera(state.workerQrMode === "count" ? "count" : "add");
     });
     on("#btnCloseWorkerQr", "click", () => stopWorkerQrCamera());
@@ -14393,7 +14405,24 @@
       hydratePersonasFromStorage();
 
       // Pantalla YA (no dejar blanco mientras carga datos)
+      // Auth vigente gana sobre flag viejo de logout (quedaba tras updates)
+      if (authenticatedDni() && authenticatedToken()) {
+        clearLoggedOutFlag();
+      }
       restoreIdentityFromVinculo_();
+      // Si hay auth en localStorage pero faltó identity (pestaña nueva), reconstruir
+      if (!getIdentity()?.dni) {
+        const authDni = authenticatedDni();
+        const authTok = authenticatedToken();
+        if (authDni && authTok) {
+          const persona = lookupSupervisor(authDni) || {};
+          setIdentity({
+            dni: authDni,
+            nombre: persona.nombre || "",
+            cargo: persona.cargo || "SUPERVISOR DE COSECHA",
+          });
+        }
+      }
       updateNetworkUI();
       {
         const changeBoot = $("#changePassScreen");
@@ -14402,12 +14431,22 @@
           changeBoot.classList.remove("is-busy");
         }
       }
-      if (hasQrLogin()) {
-        sessionStorage.setItem(SESSION_KEY, "1");
-        showMainFlow();
-      } else {
+      if (wasLoggedOut()) {
+        // Solo logout explícito (botón cerrar sesión)
         clearAuthenticatedSession();
         setIdentity(null);
+        showSecurityLogin("", { force: true });
+      } else if (hasQrLogin()) {
+        sessionStorage.setItem(SESSION_KEY, "1");
+        document.documentElement.classList.add("has-session");
+        showMainFlow();
+      } else if (authenticatedDni() && authenticatedToken() && getIdentity()?.dni) {
+        // Auth válida: entrar aunque el catálogo aún no liste el DNI
+        sessionStorage.setItem(SESSION_KEY, "1");
+        document.documentElement.classList.add("has-session");
+        showMainFlow();
+      } else {
+        // Sin sesión: login. NO borrar auth a ciegas (evita pérdida por race).
         showSecurityLogin("", { force: true });
       }
 
@@ -14575,18 +14614,28 @@
 
       // Failsafe por ruta: nunca mezclar pantallas de apartados distintos.
       setTimeout(() => {
+        const page = getPage();
         const expected = {
           scan: "#securityScreen",
           vinculo: "#vinculoScreen",
           registro: "#harvestScreen",
-        }[getPage()];
+        }[page];
         if (!expected) return;
         const screen = $(expected);
         if (!screen || screen.hidden) {
-          if (getPage() === "scan") showSecurityLogin("");
-          else if (getPage() === "registro" && hasQrLogin()) showHarvestHome(getIdentity());
-          else if (getPage() === "vinculo" && hasQrLogin()) showVinculoScreen(getIdentity());
-          else goTo("scan", true);
+          if (page === "scan") {
+            // Con sesión activa no volver al login (evita pestañeo)
+            if (hasQrLogin()) showMainFlow();
+            else showSecurityLogin("");
+          } else if (page === "registro" && hasQrLogin()) {
+            showHarvestHome(getIdentity());
+          } else if (page === "vinculo" && hasQrLogin()) {
+            showVinculoScreen(getIdentity());
+          } else if (hasQrLogin()) {
+            goTo("registro", true);
+          } else {
+            goTo("scan", true);
+          }
         }
       }, 1200);
 

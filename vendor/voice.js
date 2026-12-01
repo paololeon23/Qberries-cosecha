@@ -110,15 +110,25 @@
 
   function unlockVoice() {
     const synth = global.speechSynthesis;
-    if (!synth || unlocked) return;
+    if (!synth) return;
+    // iPhone/Android: hay que “despertar” la voz en un toque del usuario
+    try {
+      if (synth.paused) synth.resume();
+    } catch {
+      /* ignore */
+    }
+    if (unlocked) {
+      ensureVoices();
+      return;
+    }
     unlocked = true;
     try {
-      const u = new SpeechSynthesisUtterance(" ");
-      u.volume = 0;
-      u.rate = 1;
+      const u = new SpeechSynthesisUtterance(".");
+      u.volume = 0.01;
+      u.rate = 2;
       u.pitch = 1;
+      u.lang = preferredLang || "es-PE";
       synth.speak(u);
-      synth.cancel();
     } catch {
       /* ignore */
     }
@@ -159,6 +169,11 @@
     }
 
     unlockVoice();
+    try {
+      if (synth.paused) synth.resume();
+    } catch {
+      /* ignore */
+    }
     const mySeq = ++speakSeq;
     lastSpoken = msg;
     lastSpokenAt = now;
@@ -166,7 +181,8 @@
     return ensureVoices().then((voices) => {
       if (mySeq !== speakSeq) return false;
       try {
-        synth.cancel();
+        // No cancelar en iOS justo antes del speak si hay cola corta
+        if (synth.speaking) synth.cancel();
       } catch {
         /* ignore */
       }
@@ -192,6 +208,14 @@
         u.onerror = () => done(false);
         try {
           synth.speak(u);
+          // Chrome a veces pausa la cola; reanudar
+          setTimeout(() => {
+            try {
+              if (synth.paused) synth.resume();
+            } catch {
+              /* ignore */
+            }
+          }, 40);
         } catch {
           done(false);
         }
