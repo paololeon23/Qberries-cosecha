@@ -82,14 +82,52 @@
       if (!global.jsQR) throw new Error("jsqr");
     }
 
-    _openCamera() {
+    async _pickBackCameraId() {
+      try {
+        const md = navigator.mediaDevices;
+        if (!md?.enumerateDevices) return "";
+        const list = await md.enumerateDevices();
+        const videos = (list || []).filter((d) => d.kind === "videoinput");
+        if (!videos.length) return "";
+        const back = videos.find((d) =>
+          /back|rear|trasera|environment|world/i.test(String(d.label || ""))
+        );
+        return String((back || videos[videos.length - 1])?.deviceId || "");
+      } catch {
+        return "";
+      }
+    }
+
+    async _openCamera() {
       const md = navigator.mediaDevices;
+      if (!md?.getUserMedia) throw new Error("sin_camara");
+
       const attempts = [
+        { audio: false, video: { facingMode: { exact: "environment" } } },
         { audio: false, video: { facingMode: { ideal: "environment" } } },
+        { audio: false, video: { facingMode: "environment" } },
+        { audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } } },
         { audio: false, video: true },
       ];
-      const run = (i) =>
-        md.getUserMedia(attempts[i]).catch((err) => {
+
+      const backId = await this._pickBackCameraId();
+      if (backId) {
+        attempts.unshift({
+          audio: false,
+          video: { deviceId: { exact: backId } },
+        });
+        attempts.unshift({
+          audio: false,
+          video: { deviceId: { ideal: backId } },
+        });
+      }
+
+      let lastErr = null;
+      for (let i = 0; i < attempts.length; i++) {
+        try {
+          return await md.getUserMedia(attempts[i]);
+        } catch (err) {
+          lastErr = err;
           const name = err?.name || "";
           if (
             name === "NotAllowedError" ||
@@ -98,10 +136,9 @@
           ) {
             throw err;
           }
-          if (i + 1 < attempts.length) return run(i + 1);
-          throw err;
-        });
-      return run(0);
+        }
+      }
+      throw lastErr || new Error("sin_camara");
     }
 
     _armDetector() {

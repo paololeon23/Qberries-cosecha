@@ -17,6 +17,7 @@
   const HARVEST_DRIVE_URL_KEY = "qb-supervisores-harvest-drive-url-v1";
   const VINCULO_DONE_KEY = "qb-supervisores-vinculo-done-v1";
   const CUSTOM_CATALOG_KEY = "qb-supervisores-catalog-extra-v1";
+  const CATALOG_CACHE_KEY = "qb-supervisores-catalog-base-v1";
   const PIN_KEY = "qb-supervisores-pin-v2";
   const SESSION_KEY = "qb-supervisores-unlocked";
   const SESSION_PIN_KEY = "qb-supervisores-session-pin";
@@ -40,7 +41,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v531";
+  const APP_VERSION = "v534";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -130,6 +131,8 @@
   /** Guías en campo: QR + contraseña (primera vez = DNI, luego cambio obligatorio). */
   const PASSWORD_REQUIRED = true;
   const VERSION_CHECK_KEY = "qb-supervisores-version-seen";
+  const VERSION_RELOAD_LOCK_KEY = "qb-version-reload-lock";
+  const VERSION_EXPECT_KEY = "qb-expect-version";
   /** Por ahora: tras vincular NO pasar a Datos de campo */
   const SESSION_FORM_ENABLED = false;
   function getPage() {
@@ -1399,6 +1402,15 @@
     phone.replaceChildren(...tpl.content.childNodes);
     document.body.dataset.page = page;
     document.title = cached.title || document.title;
+    // Shell nuevo: soltar escáner/cámara viejos (si no, la trasera no abre)
+    try {
+      state.workerQrScanner?.stop?.(true)?.catch?.(() => {});
+    } catch {
+      /* ignore */
+    }
+    state.workerQrScanner = null;
+    state.workerQrStream = null;
+    state.camStream = null;
     state._guidesWarmed = false;
     const href = url.pathname + url.search;
     if (replace) history.replaceState({ qbTab: page }, "", href);
@@ -1495,6 +1507,12 @@
         /* ignore */
       }
     });
+    // Importante: el login soft no cargaba lotes → "Sin resultados"
+    loadCatalogs()
+      .then(() => {
+        if (state.picker) renderPickerList();
+      })
+      .catch(() => {});
     refreshTopnav();
   }
 
@@ -2176,6 +2194,7 @@
     /** Ya se detectó versión nueva en la nube (evita spam). */
     versionUpdatePending: false,
     versionReloadTimer: 0,
+    pendingRemoteVersion: "",
     camStream: /** @type {MediaStream|null} */ (null),
     camTimer: 0,
     workerQrStream: /** @type {MediaStream|null} */ (null),
@@ -2632,6 +2651,35 @@
     return [];
   }
 
+  function loadCachedCatalogBase_() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(CATALOG_CACHE_KEY) || "null");
+      if (!raw || typeof raw !== "object") return { grupos: [], lotes: [] };
+      return {
+        grupos: Array.isArray(raw.grupos) ? raw.grupos : [],
+        lotes: Array.isArray(raw.lotes) ? raw.lotes : [],
+      };
+    } catch {
+      return { grupos: [], lotes: [] };
+    }
+  }
+
+  function saveCachedCatalogBase_(grupos, lotes) {
+    if (!Array.isArray(grupos) || !Array.isArray(lotes) || !lotes.length) return;
+    try {
+      localStorage.setItem(
+        CATALOG_CACHE_KEY,
+        JSON.stringify({
+          grupos,
+          lotes,
+          at: Date.now(),
+        })
+      );
+    } catch {
+      /* ignore */
+    }
+  }
+
   async function loadCatalogs() {
     let baseGrupos = [];
     let baseLotes = [];
@@ -2641,13 +2689,25 @@
         fetchCatalogFile("/data/lotes-licapa.json"),
       ]);
       baseGrupos = Array.isArray(grupos) ? grupos : [];
-      baseLotes = Array.isArray(lotes) ? lotes : [];
+      // lotes-licapa.json es un array; también aceptar { lotes: [...] }
+      if (Array.isArray(lotes)) baseLotes = lotes;
+      else if (Array.isArray(lotes?.lotes)) baseLotes = lotes.lotes;
+      else baseLotes = [];
     } catch {
       /* offline / file:// */
+    }
+    // Offline / tras update: usar último catálogo guardado en el celular
+    if (!baseLotes.length || !baseGrupos.length) {
+      const cached = loadCachedCatalogBase_();
+      if (!baseLotes.length && cached.lotes.length) baseLotes = cached.lotes;
+      if (!baseGrupos.length && cached.grupos.length) baseGrupos = cached.grupos;
+    } else {
+      saveCachedCatalogBase_(baseGrupos, baseLotes);
     }
     const merged = mergeCatalogs(baseGrupos, baseLotes, loadCustomCatalog());
     state.grupos = merged.grupos;
     state.lotes = merged.lotes;
+    return merged;
   }
 
   function findLoteByCod(codLote) {
@@ -3048,6 +3108,14 @@
         backdrop.hidden = false;
         hydrateIcons(backdrop);
       }
+      if (
+        (kind === "harvestLote" || kind === "lote") &&
+        !state.lotes.length
+      ) {
+        loadCatalogs()
+          .then(() => renderPickerList())
+          .catch(() => {});
+      }
       if (kind !== "harvestType") {
         setTimeout(() => query?.focus({ preventScroll: true }), 60);
       }
@@ -3092,6 +3160,11 @@
     if (backdrop) {
       backdrop.hidden = false;
       hydrateIcons(backdrop);
+    }
+    if ((kind === "lote" || kind === "harvestLote") && !state.lotes.length) {
+      loadCatalogs()
+        .then(() => renderPickerList())
+        .catch(() => {});
     }
     if (kind !== "fundo") {
       setTimeout(() => query?.focus({ preventScroll: true }), 60);
@@ -5199,6 +5272,8 @@
         SESSION_FORM_ENABLED && needsVinculo(identity) ? "vinculo" : "registro";
 
       // Prefetch shell y cambiar en el mismo documento (sin location.href)
+      // Catálogo de lotes en paralelo (antes faltaba → "Sin resultados")
+      loadCatalogs().catch(() => {});
       await warmTabShells(false).catch(() => {});
       goTo(page, false, { tabSwitch: true });
     } catch (err) {
@@ -5208,6 +5283,70 @@
       toast("No se pudo entrar. Intente de nuevo");
       throw err;
     }
+  }
+
+  async function openRearCameraStream_() {
+    const md = navigator.mediaDevices;
+    if (!md?.getUserMedia) throw new Error("sin_camara");
+    if (
+      !window.isSecureContext &&
+      location.hostname !== "localhost" &&
+      location.hostname !== "127.0.0.1"
+    ) {
+      throw new Error("https_requerido");
+    }
+
+    let backId = "";
+    try {
+      const list = await md.enumerateDevices();
+      const videos = (list || []).filter((d) => d.kind === "videoinput");
+      const back = videos.find((d) =>
+        /back|rear|trasera|environment|world/i.test(String(d.label || ""))
+      );
+      backId = String((back || videos[videos.length - 1])?.deviceId || "");
+    } catch {
+      backId = "";
+    }
+
+    const attempts = [];
+    if (backId) {
+      attempts.push({ audio: false, video: { deviceId: { exact: backId } } });
+      attempts.push({ audio: false, video: { deviceId: { ideal: backId } } });
+    }
+    attempts.push(
+      { audio: false, video: { facingMode: { exact: "environment" } } },
+      { audio: false, video: { facingMode: { ideal: "environment" } } },
+      { audio: false, video: { facingMode: "environment" } },
+      { audio: false, video: true }
+    );
+
+    let lastErr = null;
+    for (const constr of attempts) {
+      try {
+        return await md.getUserMedia(constr);
+      } catch (err) {
+        lastErr = err;
+        const name = err?.name || "";
+        if (
+          name === "NotAllowedError" ||
+          name === "SecurityError" ||
+          name === "PermissionDeniedError"
+        ) {
+          throw err;
+        }
+      }
+    }
+    throw lastErr || new Error("sin_camara");
+  }
+
+  function prepCameraVideoEl_(video) {
+    if (!video) return;
+    video.setAttribute("playsinline", "");
+    video.setAttribute("webkit-playsinline", "");
+    video.playsInline = true;
+    video.muted = true;
+    video.setAttribute("muted", "");
+    video.autoplay = true;
   }
 
   async function startCamera() {
@@ -5223,6 +5362,10 @@
     const video = $("#qrVideo");
     const overlay = $("#qrOverlay");
     const frame = $("#qrFrame");
+    if (!video) {
+      toast("Cámara no disponible en esta pantalla");
+      return;
+    }
     if (!navigator.mediaDevices?.getUserMedia) {
       $("#secMsg").textContent = "Cámara no disponible en este dispositivo";
       toast("Se necesita cámara para escanear el carnet");
@@ -5238,10 +5381,8 @@
       if (startBtn) startBtn.hidden = true;
       if ($("#btnStopCam")) $("#btnStopCam").hidden = false;
       $("#secMsg").textContent = "";
-      state.camStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" } },
-        audio: false,
-      });
+      prepCameraVideoEl_(video);
+      state.camStream = await openRearCameraStream_();
       video.srcObject = state.camStream;
       await video.play();
       setQrLoading(false);
@@ -5251,9 +5392,17 @@
       if ($("#btnStopCam")) $("#btnStopCam").hidden = false;
       $("#secMsg").textContent = "Apunte al carnet QR";
       state.camTimer = window.setInterval(scanQrFrame, 280);
-    } catch {
-      $("#secMsg").textContent = "No se pudo abrir la cámara · revise permisos";
-      toast("Active el permiso de cámara");
+    } catch (err) {
+      const code = String(err?.message || err?.name || "");
+      $("#secMsg").textContent =
+        code === "https_requerido"
+          ? "La cámara requiere HTTPS"
+          : "No se pudo abrir la cámara · revise permisos";
+      toast(
+        code === "https_requerido"
+          ? "Abra la app por HTTPS (Netlify)"
+          : "Active el permiso de cámara trasera"
+      );
       setQrLoading(true, "Toque para activar la cámara");
       if ($("#btnStartCam")) $("#btnStartCam").hidden = false;
       if ($("#btnStopCam")) $("#btnStopCam").hidden = true;
@@ -11068,10 +11217,11 @@
   }
 
   function getWorkerQrScanner() {
-    if (state.workerQrScanner) return state.workerQrScanner;
     const Ctor = window.FieldScanner || window.QBFieldScanner;
     if (!Ctor) return null;
-    state.workerQrScanner = new Ctor();
+    if (!state.workerQrScanner) {
+      state.workerQrScanner = new Ctor();
+    }
     return state.workerQrScanner;
   }
 
@@ -11188,6 +11338,17 @@
       toast("Este celular no permite cámara");
       return;
     }
+    if (
+      !window.isSecureContext &&
+      location.hostname !== "localhost" &&
+      location.hostname !== "127.0.0.1"
+    ) {
+      toast("La cámara requiere HTTPS · abra desde Netlify");
+      return;
+    }
+
+    // Liberar UI bloqueada (update/modal) que a veces deja sin toques
+    unlockVersionUi_();
 
     state.workerQrMode = mode === "count" ? "count" : "add";
     const counting = state.workerQrMode === "count";
@@ -11206,21 +11367,31 @@
     }
 
     window.QBVoice?.unlockVoice?.();
+    // Tras cambio de pestaña el <video> es nuevo: recrear escáner
+    try {
+      await state.workerQrScanner?.stop?.(true);
+    } catch {
+      /* ignore */
+    }
+    state.workerQrScanner = null;
     const scanner = getWorkerQrScanner();
     if (!scanner) {
       toast("Escáner QR no cargó · recargue la app");
       return;
     }
 
+    prepCameraVideoEl_(video);
     overlay.hidden = false;
     hydrateIcons(overlay);
     if (kicker) kicker.textContent = counting ? "SUMA DE JARRAS" : "CARNET QR";
     if (title) {
       title.textContent = counting ? "Contar jarras" : "Escanear trabajador";
     }
-    if (msg) msg.textContent = "Activando cámara…";
+    if (msg) msg.textContent = "Activando cámara trasera…";
 
     try {
+      // Preload jsQR también offline (caché SW)
+      await scanner.ensureJsQr?.().catch(() => {});
       await scanner.start(
         video,
         (text, key) => handleWorkerQrCode(text, key),
@@ -11243,9 +11414,19 @@
         const qtyInput = $("#workerQrQtyInput");
         if (qtyInput) qtyInput.value = "";
       }
-    } catch {
-      if (msg) msg.textContent = "No se pudo abrir la cámara";
-      toast("Active el permiso de cámara");
+    } catch (err) {
+      const name = String(err?.name || err?.message || "");
+      if (msg) {
+        msg.textContent =
+          /NotAllowed|Permission|Security/i.test(name)
+            ? "Permiso de cámara denegado"
+            : "No se pudo abrir la cámara trasera";
+      }
+      toast(
+        /NotAllowed|Permission|Security/i.test(name)
+          ? "Active el permiso de cámara en el celular"
+          : "No se abrió la cámara trasera · reintente"
+      );
       stopWorkerQrCamera();
     }
   }
@@ -12641,16 +12822,59 @@
     }
   }
 
-  /** Cierre de sesión + recarga limpia a Inicio de sesión (update Netlify). */
-  async function forceVersionReload() {
-    clearTimeout(state.versionReloadTimer);
-    state.versionUpdatePending = true;
+  /** Quita overlay/clases que bloquean teclado y toques. */
+  function unlockVersionUi_() {
     try {
-      sessionStorage.setItem(VERSION_CHECK_KEY, APP_VERSION);
+      const modal = $("#versionModal");
+      if (modal) {
+        modal.hidden = true;
+        modal.setAttribute("hidden", "");
+      }
     } catch {
       /* ignore */
     }
-    // Cerrar sesión completa (sin borrar colas pendientes)
+    document.body.classList.remove(
+      "version-modal-open",
+      "app-busy",
+      "session-booting",
+      "app-navigating",
+      "app-tab-switch",
+      "app-booting"
+    );
+    document.body.classList.add("app-ready");
+    hideAppLoader(true);
+    hideSessionBootLoader(true);
+    navigationLocked = false;
+  }
+
+  function versionReloadCooldownActive_() {
+    try {
+      const lockAt = Number(sessionStorage.getItem(VERSION_RELOAD_LOCK_KEY) || 0);
+      return !!(lockAt && Date.now() - lockAt < 90000);
+    } catch {
+      return false;
+    }
+  }
+
+  /** Cierre de sesión + recarga limpia a login (sin congelar teclado). */
+  async function forceVersionReload(remoteVersion) {
+    clearTimeout(state.versionReloadTimer);
+    state.versionUpdatePending = true;
+    const ver = String(
+      remoteVersion || state.pendingRemoteVersion || ""
+    ).trim();
+
+    // Liberar UI YA (el modal no debe quedar encima del login)
+    unlockVersionUi_();
+
+    try {
+      if (ver) sessionStorage.setItem(VERSION_EXPECT_KEY, ver);
+      sessionStorage.setItem(VERSION_CHECK_KEY, ver || APP_VERSION);
+      sessionStorage.setItem(VERSION_RELOAD_LOCK_KEY, String(Date.now()));
+    } catch {
+      /* ignore */
+    }
+
     try {
       markLoggedOut();
     } catch {
@@ -12672,24 +12896,33 @@
     state.pendingLoginPin = "";
     state.pendingLoginToken = "";
     state.identity = null;
-    try {
-      if ("caches" in window) {
-        const keys = await caches.keys();
-        await Promise.all(keys.map((key) => caches.delete(key)));
+
+    // Limpieza SW/caché con tope de tiempo (si se cuelga, igual navega)
+    const hardReset = (async () => {
+      try {
+        const regs = await navigator.serviceWorker?.getRegistrations?.();
+        if (regs?.length) {
+          await Promise.all(regs.map((r) => r.unregister()));
+        }
+      } catch {
+        /* ignore */
       }
-    } catch {
-      /* ignore */
-    }
+      try {
+        if ("caches" in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((key) => caches.delete(key)));
+        }
+      } catch {
+        /* ignore */
+      }
+    })();
+
     try {
-      const reg = await navigator.serviceWorker?.getRegistration?.();
-      reg?.waiting?.postMessage?.({ type: "SKIP_WAITING" });
-      reg?.active?.postMessage?.({ type: "SKIP_WAITING" });
-      // Forzar SW nuevo
-      await reg?.update?.();
+      await Promise.race([hardReset, tick(700)]);
     } catch {
       /* ignore */
     }
-    // Siempre a pantalla de login (inicio de sesión correcto)
+
     location.replace(`/index.html?updated=1&_v=${Date.now()}`);
   }
 
@@ -12714,7 +12947,8 @@
     const btn = modal.querySelector("#btnVersionReload");
     if (btn) {
       btn.addEventListener("click", () => {
-        forceVersionReload().catch(() => {
+        forceVersionReload(state.pendingRemoteVersion).catch(() => {
+          unlockVersionUi_();
           location.replace(`/index.html?updated=1&_v=${Date.now()}`);
         });
       });
@@ -12724,41 +12958,48 @@
 
   function showVersionModal(remoteVersion) {
     if (state.versionUpdatePending) return;
+    if (versionReloadCooldownActive_()) return;
+    const ver = String(remoteVersion || "").trim();
+    if (!ver || ver === APP_VERSION) return;
+
     state.versionUpdatePending = true;
-    const ver = String(remoteVersion || "nueva").trim() || "nueva";
+    state.pendingRemoteVersion = ver;
+
+    toast(`Nueva versión ${ver} · actualizando…`);
+    // No pedir permiso aquí (en móvil congela el teclado). Solo si ya está granted.
+    try {
+      if (
+        typeof Notification !== "undefined" &&
+        Notification.permission === "granted"
+      ) {
+        notifyUser(
+          "Q Berries · Actualización",
+          `Nueva versión ${ver}. Se cierra sesión y se recarga.`,
+          { tag: "qb-version-update", url: "/index.html" }
+        );
+      }
+    } catch {
+      /* ignore */
+    }
+
     const modal = ensureVersionModal();
     const copy = $("#versionModalCopy");
     if (copy) {
       copy.textContent =
-        `Hay una actualización en Netlify (${ver}). ` +
-        "Se cerrará la sesión y se recargará la app. Luego inicie sesión de nuevo. " +
-        "Actualizando ahora…";
+        `Nueva versión ${ver}. Se cerrará la sesión y se recargará la app. ` +
+        "Luego inicie sesión de nuevo.";
     }
     modal.hidden = false;
     document.body.classList.add("version-modal-open");
-    toast(`Nueva versión ${ver} · cerrando sesión…`);
-    ensureNotifyPermission()
-      .then(() => {
-        notifyUser(
-          "Q Berries · Actualización Netlify",
-          `Nueva versión ${ver}. Se cierra sesión y se recarga la app.`,
-          { tag: "qb-version-update", url: "/index.html" }
-        );
-      })
-      .catch(() => {
-        notifyUser(
-          "Q Berries · Actualización Netlify",
-          `Nueva versión ${ver}. Se cierra sesión y se recarga la app.`,
-          { tag: "qb-version-update", url: "/index.html" }
-        );
-      });
+
     clearTimeout(state.versionReloadTimer);
-    // Recarga sola (no depender del botón)
+    // Rápido: no dejar el overlay encima mucho tiempo
     state.versionReloadTimer = setTimeout(() => {
-      forceVersionReload().catch(() => {
+      forceVersionReload(ver).catch(() => {
+        unlockVersionUi_();
         location.replace(`/index.html?updated=1&_v=${Date.now()}`);
       });
-    }, 2000);
+    }, 900);
   }
 
   async function fetchRemoteVersion_(url) {
@@ -12775,6 +13016,7 @@
   async function checkCloudVersion() {
     if (!navigator.onLine) return;
     if (state.versionUpdatePending) return;
+    if (versionReloadCooldownActive_()) return;
     try {
       navigator.serviceWorker
         ?.getRegistration?.()
@@ -12784,7 +13026,6 @@
       /* ignore */
     }
     const stamp = Date.now();
-    // Mismo origen siempre. CLOUD_ORIGIN solo en APK (evita CORS en 127.0.0.1).
     const urls = [`/version.json?_=${stamp}`];
     if (isNativeApp()) {
       urls.unshift(`${CLOUD_ORIGIN}/version.json?_=${stamp}`);
@@ -12793,7 +13034,24 @@
       try {
         const remote = await fetchRemoteVersion_(url);
         if (!remote || remote === "offline") continue;
-        if (remote === APP_VERSION) return;
+        if (remote === APP_VERSION) {
+          try {
+            sessionStorage.removeItem(VERSION_EXPECT_KEY);
+          } catch {
+            /* ignore */
+          }
+          return;
+        }
+        // Si ya intentamos subir a esta versión, no reabrir modal (congela login)
+        try {
+          const expect = sessionStorage.getItem(VERSION_EXPECT_KEY) || "";
+          if (expect === remote) {
+            sessionStorage.setItem(VERSION_RELOAD_LOCK_KEY, String(Date.now()));
+            return;
+          }
+        } catch {
+          /* ignore */
+        }
         showVersionModal(remote);
         return;
       } catch {
@@ -13701,7 +13959,12 @@
       e.preventDefault();
       submitChangePassword();
     });
-    on("#btnVersionReload", "click", () => forceVersionReload());
+    on("#btnVersionReload", "click", () => {
+      forceVersionReload(state.pendingRemoteVersion).catch(() => {
+        unlockVersionUi_();
+        location.replace(`/index.html?updated=1&_v=${Date.now()}`);
+      });
+    });
   }
 
   function bind() {
@@ -13891,6 +14154,21 @@
       closeModal();
       closeSheets();
       loadStore();
+      // Lotes/grupos desde caché local (offline / tras update)
+      try {
+        const cached = loadCachedCatalogBase_();
+        if (cached.lotes.length || cached.grupos.length) {
+          const merged = mergeCatalogs(
+            cached.grupos,
+            cached.lotes,
+            loadCustomCatalog()
+          );
+          state.grupos = merged.grupos;
+          state.lotes = merged.lotes;
+        }
+      } catch {
+        /* ignore */
+      }
       loadTabShellsFromStorage();
       loadHarvest();
       loadSessionManualPersonas();
@@ -13949,22 +14227,32 @@
       if (actionLoaderMsg) hideAppLoader();
       else hideAppLoader(true);
       setInterval(updateClock, 30000);
-      // Detectar versión Netlify rápido (avisar + actualizar)
-      checkCloudVersion().catch(() => {});
-      setInterval(() => {
-        if (!navigator.onLine || document.hidden) return;
-        checkCloudVersion().catch(() => {});
-      }, 10000);
-      // Tras update Netlify: confirmar que quedó en inicio de sesión
+
+      // Tras update: desbloquear teclado/UI y no re-disparar el modal
+      let justUpdated = false;
       try {
         const u = new URL(location.href);
-        if (u.searchParams.get("updated") === "1") {
+        justUpdated = u.searchParams.get("updated") === "1";
+        if (justUpdated || versionReloadCooldownActive_()) {
+          unlockVersionUi_();
+          state.versionUpdatePending = false;
+        }
+        if (justUpdated) {
           toast("App actualizada · inicie sesión");
-          notifyUser(
-            "Q Berries · Listo",
-            "App actualizada. Inicie sesión con DNI y contraseña.",
-            { tag: "qb-version-ready", url: "/index.html" }
-          );
+          try {
+            if (
+              typeof Notification !== "undefined" &&
+              Notification.permission === "granted"
+            ) {
+              notifyUser(
+                "Q Berries · Listo",
+                "App actualizada. Inicie sesión con DNI y contraseña.",
+                { tag: "qb-version-ready", url: "/index.html" }
+              );
+            }
+          } catch {
+            /* ignore */
+          }
           u.searchParams.delete("updated");
           u.searchParams.delete("_v");
           history.replaceState(
@@ -13972,10 +14260,21 @@
             "",
             `${u.pathname}${u.search || ""}${u.hash || ""}`
           );
+          setTimeout(() => $("#loginDni")?.focus(), 120);
         }
       } catch {
         /* ignore */
       }
+
+      // No chequear versión enseguida tras update (evita loop/congelado)
+      if (!justUpdated && !versionReloadCooldownActive_()) {
+        checkCloudVersion().catch(() => {});
+      }
+      setInterval(() => {
+        if (!navigator.onLine || document.hidden) return;
+        if (state.versionUpdatePending || versionReloadCooldownActive_()) return;
+        checkCloudVersion().catch(() => {});
+      }, 10000);
 
       // Datos en segundo plano (no bloquean UI)
       if (navigator.onLine) {
@@ -14132,11 +14431,9 @@
   }
 
   window.addEventListener("pageshow", (e) => {
-    if (!e.persisted) return;
     navigationLocked = false;
-    document.body.classList.remove("app-navigating", "app-tab-switch", "app-booting");
-    document.body.classList.add("app-ready");
-    hideAppLoader(true);
+    unlockVersionUi_();
+    if (!e.persisted) return;
     refreshTopnav();
   });
 
