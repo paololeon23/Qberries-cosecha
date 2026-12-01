@@ -41,7 +41,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v534";
+  const APP_VERSION = "v536";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -5296,34 +5296,29 @@
       throw new Error("https_requerido");
     }
 
-    let backId = "";
-    try {
-      const list = await md.enumerateDevices();
-      const videos = (list || []).filter((d) => d.kind === "videoinput");
-      const back = videos.find((d) =>
-        /back|rear|trasera|environment|world/i.test(String(d.label || ""))
-      );
-      backId = String((back || videos[videos.length - 1])?.deviceId || "");
-    } catch {
-      backId = "";
-    }
-
-    const attempts = [];
-    if (backId) {
-      attempts.push({ audio: false, video: { deviceId: { exact: backId } } });
-      attempts.push({ audio: false, video: { deviceId: { ideal: backId } } });
-    }
-    attempts.push(
-      { audio: false, video: { facingMode: { exact: "environment" } } },
+    // Sin await previos: el primer getUserMedia debe ir en el mismo gesto del toque
+    const attempts = [
       { audio: false, video: { facingMode: { ideal: "environment" } } },
       { audio: false, video: { facingMode: "environment" } },
-      { audio: false, video: true }
-    );
+      {
+        audio: false,
+        video: {
+          facingMode: { ideal: "environment" },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+      },
+      { audio: false, video: true },
+      { audio: false, video: { facingMode: { exact: "environment" } } },
+      { audio: false, video: { width: { ideal: 640 }, height: { ideal: 480 } } },
+    ];
 
     let lastErr = null;
+    let stream = null;
     for (const constr of attempts) {
       try {
-        return await md.getUserMedia(constr);
+        stream = await md.getUserMedia(constr);
+        break;
       } catch (err) {
         lastErr = err;
         const name = err?.name || "";
@@ -5336,7 +5331,39 @@
         }
       }
     }
-    throw lastErr || new Error("sin_camara");
+    if (!stream) throw lastErr || new Error("sin_camara");
+
+    // Tras permiso: si quedó frontal, intentar trasera
+    try {
+      const track = stream.getVideoTracks()[0];
+      const settings = track?.getSettings?.() || {};
+      if (settings.facingMode === "environment") return stream;
+      try {
+        await track?.applyConstraints?.({
+          facingMode: { ideal: "environment" },
+        });
+        if (track?.getSettings?.()?.facingMode === "environment") return stream;
+      } catch {
+        /* ignore */
+      }
+      const list = await md.enumerateDevices();
+      const videos = (list || []).filter((d) => d.kind === "videoinput");
+      const back = videos.find((d) =>
+        /back|rear|trasera|environment|world|posterior/i.test(
+          String(d.label || "")
+        )
+      );
+      const backId = String(back?.deviceId || "");
+      if (!backId || backId === settings.deviceId) return stream;
+      const rear = await md.getUserMedia({
+        audio: false,
+        video: { deviceId: { exact: backId } },
+      });
+      stream.getTracks().forEach((t) => t.stop());
+      return rear;
+    } catch {
+      return stream;
+    }
   }
 
   function prepCameraVideoEl_(video) {
@@ -11367,13 +11394,21 @@
     }
 
     window.QBVoice?.unlockVoice?.();
-    // Tras cambio de pestaña el <video> es nuevo: recrear escáner
+    // Cortar cámara previa SIN await (si awaitamos, iOS/Android pierde el gesto
+    // del toque y getUserMedia no abre).
     try {
-      await state.workerQrScanner?.stop?.(true);
+      state.workerQrScanner?._cutStream?.();
+    } catch {
+      /* ignore */
+    }
+    try {
+      state.workerQrScanner?.stop?.(true);
     } catch {
       /* ignore */
     }
     state.workerQrScanner = null;
+    state.workerQrStream = null;
+
     const scanner = getWorkerQrScanner();
     if (!scanner) {
       toast("Escáner QR no cargó · recargue la app");
@@ -11382,16 +11417,19 @@
 
     prepCameraVideoEl_(video);
     overlay.hidden = false;
+    overlay.removeAttribute("hidden");
     hydrateIcons(overlay);
     if (kicker) kicker.textContent = counting ? "SUMA DE JARRAS" : "CARNET QR";
     if (title) {
       title.textContent = counting ? "Contar jarras" : "Escanear trabajador";
     }
-    if (msg) msg.textContent = "Activando cámara trasera…";
+    if (msg) msg.textContent = "Activando cámara…";
+
+    // jsQR en paralelo — NUNCA await antes de getUserMedia
+    scanner.ensureJsQr?.().catch(() => {});
 
     try {
-      // Preload jsQR también offline (caché SW)
-      await scanner.ensureJsQr?.().catch(() => {});
+      // start() dispara getUserMedia en este mismo tick del click
       await scanner.start(
         video,
         (text, key) => handleWorkerQrCode(text, key),
@@ -11419,13 +11457,13 @@
       if (msg) {
         msg.textContent =
           /NotAllowed|Permission|Security/i.test(name)
-            ? "Permiso de cámara denegado"
-            : "No se pudo abrir la cámara trasera";
+            ? "Permiso de cámara denegado · actívelo en Ajustes"
+            : "Toque de nuevo para abrir la cámara";
       }
       toast(
         /NotAllowed|Permission|Security/i.test(name)
           ? "Active el permiso de cámara en el celular"
-          : "No se abrió la cámara trasera · reintente"
+          : "Toque otra vez · se abrirá la cámara"
       );
       stopWorkerQrCamera();
     }
@@ -13464,8 +13502,14 @@
       openExportPreview(snapshot, { saved: isSnapshotSaved(snapshot) });
     });
     on("#btnCopyYesterdayWorkers", "click", copyYesterdayWorkers);
-    on("#btnScanWorkerQr", "click", () => startWorkerQrCamera("add"));
-    on("#btnScanJarCountQr", "click", () => startWorkerQrCamera("count"));
+    on("#btnScanWorkerQr", "click", (e) => {
+      e.preventDefault();
+      startWorkerQrCamera("add");
+    });
+    on("#btnScanJarCountQr", "click", (e) => {
+      e.preventDefault();
+      startWorkerQrCamera("count");
+    });
     on("#btnCloseWorkerQr", "click", () => stopWorkerQrCamera());
     on("#btnStopWorkerQr", "click", () => stopWorkerQrCamera());
     on("#btnWorkerQrQtyAdd", "click", () => addJarCountFromInput());

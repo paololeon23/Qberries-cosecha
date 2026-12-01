@@ -3,6 +3,9 @@
  * - getUserMedia (cámara trasera)
  * - tick ~55 ms, centro 320×320
  * - offline: /vendor/jsQR.min.js (caché SW)
+ *
+ * IMPORTANTE móvil: el primer getUserMedia debe ir en el mismo tick
+ * del toque (sin await previos). Si no, iOS/Android no abren la cámara.
  */
 (function (global) {
   "use strict";
@@ -89,12 +92,69 @@
         const list = await md.enumerateDevices();
         const videos = (list || []).filter((d) => d.kind === "videoinput");
         if (!videos.length) return "";
-        const back = videos.find((d) =>
-          /back|rear|trasera|environment|world/i.test(String(d.label || ""))
+        const labeled = videos.filter((d) => String(d.label || "").trim());
+        const pool = labeled.length ? labeled : videos;
+        const back = pool.find((d) =>
+          /back|rear|trasera|environment|world|posterior/i.test(
+            String(d.label || "")
+          )
         );
-        return String((back || videos[videos.length - 1])?.deviceId || "");
+        // Solo usar deviceId si hay etiqueta de trasera (si no, no adivinar)
+        return String(back?.deviceId || "");
       } catch {
         return "";
+      }
+    }
+
+    _isDenied(err) {
+      const name = String(err?.name || "");
+      return (
+        name === "NotAllowedError" ||
+        name === "SecurityError" ||
+        name === "PermissionDeniedError"
+      );
+    }
+
+    async _ensureRearStream(stream) {
+      const md = navigator.mediaDevices;
+      if (!md?.getUserMedia || !stream) return stream;
+      const track = stream.getVideoTracks()[0];
+      if (!track) return stream;
+
+      let settings = {};
+      try {
+        settings = track.getSettings?.() || {};
+      } catch {
+        settings = {};
+      }
+      if (settings.facingMode === "environment") return stream;
+
+      try {
+        await track.applyConstraints({ facingMode: { ideal: "environment" } });
+        const after = track.getSettings?.() || {};
+        if (after.facingMode === "environment") return stream;
+      } catch {
+        /* ignore */
+      }
+
+      const backId = await this._pickBackCameraId();
+      if (!backId || backId === settings.deviceId) return stream;
+
+      try {
+        const rear = await md.getUserMedia({
+          audio: false,
+          video: { deviceId: { exact: backId } },
+        });
+        stream.getTracks().forEach((t) => {
+          try {
+            t.stop();
+          } catch {
+            /* ignore */
+          }
+        });
+        return rear;
+      } catch {
+        return stream;
       }
     }
 
@@ -102,43 +162,42 @@
       const md = navigator.mediaDevices;
       if (!md?.getUserMedia) throw new Error("sin_camara");
 
+      // Sin await previos: el primer getUserMedia debe arrancar ya.
+      // Orden: suave → abierto → exacto (exact suele fallar en varios Android).
       const attempts = [
-        { audio: false, video: { facingMode: { exact: "environment" } } },
         { audio: false, video: { facingMode: { ideal: "environment" } } },
         { audio: false, video: { facingMode: "environment" } },
-        { audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } } },
+        {
+          audio: false,
+          video: {
+            facingMode: { ideal: "environment" },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
+        },
         { audio: false, video: true },
+        { audio: false, video: { facingMode: { exact: "environment" } } },
+        { audio: false, video: { width: { ideal: 640 }, height: { ideal: 480 } } },
       ];
 
-      const backId = await this._pickBackCameraId();
-      if (backId) {
-        attempts.unshift({
-          audio: false,
-          video: { deviceId: { exact: backId } },
-        });
-        attempts.unshift({
-          audio: false,
-          video: { deviceId: { ideal: backId } },
-        });
-      }
-
       let lastErr = null;
+      let stream = null;
       for (let i = 0; i < attempts.length; i++) {
         try {
-          return await md.getUserMedia(attempts[i]);
+          stream = await md.getUserMedia(attempts[i]);
+          break;
         } catch (err) {
           lastErr = err;
-          const name = err?.name || "";
-          if (
-            name === "NotAllowedError" ||
-            name === "SecurityError" ||
-            name === "PermissionDeniedError"
-          ) {
-            throw err;
-          }
+          if (this._isDenied(err)) throw err;
         }
       }
-      throw lastErr || new Error("sin_camara");
+      if (!stream) throw lastErr || new Error("sin_camara");
+
+      try {
+        return await this._ensureRearStream(stream);
+      } catch {
+        return stream;
+      }
     }
 
     _armDetector() {
@@ -158,14 +217,28 @@
     }
 
     async _play(videoEl) {
-      try {
-        await videoEl.play();
-        return;
-      } catch {
-        /* retry */
+      if (!videoEl) throw new Error("sin_camara");
+      videoEl.muted = true;
+      videoEl.playsInline = true;
+      videoEl.setAttribute("muted", "");
+      videoEl.setAttribute("playsinline", "true");
+      videoEl.setAttribute("webkit-playsinline", "true");
+      videoEl.autoplay = true;
+
+      for (let i = 0; i < 4; i++) {
+        try {
+          await videoEl.play();
+          return;
+        } catch {
+          await new Promise((resolve) => {
+            if (i === 0) global.requestAnimationFrame(resolve);
+            else setTimeout(resolve, 80 * (i + 1));
+          });
+        }
       }
-      await new Promise((resolve) => global.requestAnimationFrame(resolve));
-      await videoEl.play();
+      // Si el stream ya pinta frames, seguir aunque play() se queje
+      if (videoEl.readyState >= 2 || videoEl.videoWidth > 0) return;
+      throw new Error("sin_camara");
     }
 
     pause() {
@@ -250,6 +323,7 @@
       }
       if (!navigator.mediaDevices?.getUserMedia) throw new Error("sin_camara");
 
+      // Cortar previo sin await; luego getUserMedia YA (mismo gesto del toque)
       if (gesture) this._cutStream();
       const camPromise = this._openCamera();
       const gen = ++this.gen;
@@ -290,10 +364,6 @@
           };
         });
         videoEl.srcObject = stream;
-        videoEl.muted = true;
-        videoEl.playsInline = true;
-        videoEl.setAttribute("playsinline", "true");
-        videoEl.setAttribute("webkit-playsinline", "true");
         try {
           await this._play(videoEl);
         } catch {
