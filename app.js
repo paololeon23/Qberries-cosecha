@@ -41,7 +41,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v544";
+  const APP_VERSION = "v545";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -13125,7 +13125,10 @@
   function versionReloadCooldownActive_() {
     try {
       const lockAt = Number(sessionStorage.getItem(VERSION_RELOAD_LOCK_KEY) || 0);
-      return !!(lockAt && Date.now() - lockAt < 90000);
+      if (!lockAt) return false;
+      // Tras update fallido en Android el lock de 90s dejaba celulares SIN aviso.
+      // Solo bloquear ~25s (anti-loop); si sigue en versión vieja, debe avisar otra vez.
+      return Date.now() - lockAt < 25000;
     } catch {
       return false;
     }
@@ -13286,10 +13289,20 @@
     return String(data.version || data.appVersion || "").trim();
   }
 
+  function remoteVersionUrls_() {
+    const stamp = Date.now();
+    const urls = [
+      `/version.json?_=${stamp}`,
+      `${location.origin}/version.json?_=${stamp}`,
+      `${CLOUD_ORIGIN}/version.json?_=${stamp}`,
+    ];
+    // únicos
+    return [...new Set(urls.filter(Boolean))];
+  }
+
   async function checkCloudVersion() {
     if (!navigator.onLine) return;
     if (state.versionUpdatePending) return;
-    if (versionReloadCooldownActive_()) return;
     try {
       navigator.serviceWorker
         ?.getRegistration?.()
@@ -13298,39 +13311,44 @@
     } catch {
       /* ignore */
     }
-    const stamp = Date.now();
-    const urls = [`/version.json?_=${stamp}`];
-    if (isNativeApp()) {
-      urls.unshift(`${CLOUD_ORIGIN}/version.json?_=${stamp}`);
-    }
-    for (const url of urls) {
+
+    let remoteFound = "";
+    for (const url of remoteVersionUrls_()) {
       try {
         const remote = await fetchRemoteVersion_(url);
         if (!remote || remote === "offline") continue;
-        if (remote === APP_VERSION) {
-          try {
-            sessionStorage.removeItem(VERSION_EXPECT_KEY);
-          } catch {
-            /* ignore */
-          }
-          return;
-        }
-        // Si ya intentamos subir a esta versión, no reabrir modal (congela login)
-        try {
-          const expect = sessionStorage.getItem(VERSION_EXPECT_KEY) || "";
-          if (expect === remote) {
-            sessionStorage.setItem(VERSION_RELOAD_LOCK_KEY, String(Date.now()));
-            return;
-          }
-        } catch {
-          /* ignore */
-        }
-        showVersionModal(remote);
-        return;
+        remoteFound = remote;
+        break;
       } catch {
         /* try next */
       }
     }
+    if (!remoteFound) return;
+
+    // Ya está en la versión de la nube
+    if (remoteFound === APP_VERSION) {
+      try {
+        sessionStorage.removeItem(VERSION_EXPECT_KEY);
+        sessionStorage.removeItem(VERSION_RELOAD_LOCK_KEY);
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+
+    // Sigue en versión vieja (caso Android: SW viejo / expect trabado)
+    // → SIEMPRE mostrar aviso; no silenciar por EXPECT/LOCK si aún no actualizó
+    try {
+      const expect = sessionStorage.getItem(VERSION_EXPECT_KEY) || "";
+      if (expect === remoteFound && versionReloadCooldownActive_()) {
+        // Anti-loop corto: si acabamos de intentar, espera 25s y reintenta
+        return;
+      }
+    } catch {
+      /* ignore */
+    }
+
+    showVersionModal(remoteFound);
   }
 
   async function detectNetlify(timeoutMs) {
@@ -14581,19 +14599,17 @@
       }
 
       // No chequear versión enseguida tras update (evita loop/congelado)
-      if (!justUpdated && !versionReloadCooldownActive_()) {
-        checkCloudVersion().catch(() => {});
-      }
-      // Cuenta activa: si admin desactiva → notifica y cierra sesión
       if (!justUpdated) {
+        // En Android el cooldown largo dejaba celulares sin modal: chequear igual
+        setTimeout(() => checkCloudVersion().catch(() => {}), 800);
         checkAccountActive_().catch(() => {});
       }
       setInterval(() => {
         if (!navigator.onLine || document.hidden) return;
-        if (state.versionUpdatePending || versionReloadCooldownActive_()) return;
+        if (state.versionUpdatePending) return;
         checkCloudVersion().catch(() => {});
         checkAccountActive_().catch(() => {});
-      }, 10000);
+      }, 8000);
 
       // Datos en segundo plano (no bloquean UI)
       if (navigator.onLine) {
@@ -14679,6 +14695,12 @@
         if (document.hidden || !navigator.onLine) return;
         flushPendingUploadsOnReconnect();
         checkAccountActive_().catch(() => {});
+        // Android a menudo no revisa versión en background → al volver, chequear
+        checkCloudVersion().catch(() => {});
+      });
+      window.addEventListener("focus", () => {
+        if (!navigator.onLine || document.hidden) return;
+        checkCloudVersion().catch(() => {});
       });
       window.addEventListener("offline", () => {
         state.online = false;
