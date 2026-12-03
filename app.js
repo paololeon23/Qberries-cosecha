@@ -41,7 +41,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v546";
+  const APP_VERSION = "v548";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -13165,7 +13165,23 @@
     }
   }
 
-  /** Actualización: cierra sesión y recarga limpia al login. */
+  /** Destino tras update: mantiene sesión si ya inició. */
+  function versionReloadDest_() {
+    try {
+      const page = getPage();
+      const hasAuth = !!(authenticatedDni() && authenticatedToken());
+      const hasId = !!(getIdentity()?.dni || state.identity?.dni);
+      if (hasAuth || hasId || hasQrLogin()) {
+        if (page === "vinculo") return "/vinculo/index.html";
+        return "/registro/index.html";
+      }
+    } catch {
+      /* ignore */
+    }
+    return "/index.html";
+  }
+
+  /** Actualización: recarga limpia SIN cerrar sesión (login se mantiene). */
   async function forceVersionReload(remoteVersion) {
     clearTimeout(state.versionReloadTimer);
     state.versionUpdatePending = true;
@@ -13179,31 +13195,30 @@
       if (ver) sessionStorage.setItem(VERSION_EXPECT_KEY, ver);
       sessionStorage.setItem(VERSION_CHECK_KEY, ver || APP_VERSION);
       sessionStorage.setItem(VERSION_RELOAD_LOCK_KEY, String(Date.now()));
+      // Mantener desbloqueo de pestaña tras reload
+      sessionStorage.setItem(SESSION_KEY, "1");
     } catch {
       /* ignore */
     }
 
-    try {
-      markLoggedOut();
-    } catch {
-      /* ignore */
-    }
+    // NO markLoggedOut / NO clearAuthenticatedSession / NO borrar identidad
     try {
       stopCamera?.();
     } catch {
       /* ignore */
     }
-    clearAuthenticatedSession();
+    try {
+      stopWorkerQrCamera?.();
+    } catch {
+      /* ignore */
+    }
     try {
       clearSessionBootStorage?.();
     } catch {
       /* ignore */
     }
-    setIdentity(null);
-    state.pendingIdentity = null;
-    state.pendingLoginPin = "";
-    state.pendingLoginToken = "";
-    state.identity = null;
+
+    const dest = versionReloadDest_();
 
     const hardReset = (async () => {
       try {
@@ -13230,7 +13245,7 @@
       /* ignore */
     }
 
-    location.replace(`/index.html?updated=1&_v=${Date.now()}`);
+    location.replace(`${dest}?updated=1&_v=${Date.now()}`);
   }
 
   function ensureVersionModal() {
@@ -13247,8 +13262,8 @@
       '<div class="version-modal-card">' +
       '<img src="/assets/logo-qberries.png" alt="QBerries" />' +
       '<h2 id="versionModalTitle">Nueva versión disponible</h2>' +
-      '<p id="versionModalCopy">Hay una actualización. Se cerrará la sesión para cargar la versión nueva.</p>' +
-      '<button type="button" class="btn btn-primary btn-block" id="btnVersionReload">Actualizar ahora</button>' +
+      '<p id="versionModalCopy">Hay una actualización. Se actualizará ahora mismo sin cerrar su sesión.</p>' +
+      '<button type="button" class="btn btn-primary btn-block" id="btnVersionReload">Actualizando…</button>' +
       "</div>";
     document.body.appendChild(modal);
     const btn = modal.querySelector("#btnVersionReload");
@@ -13256,7 +13271,9 @@
       btn.addEventListener("click", () => {
         forceVersionReload(state.pendingRemoteVersion).catch(() => {
           unlockVersionUi_();
-          location.replace(`/index.html?updated=1&_v=${Date.now()}`);
+          location.replace(
+            `${versionReloadDest_()}?updated=1&_v=${Date.now()}`
+          );
         });
       });
     }
@@ -13272,7 +13289,7 @@
     state.versionUpdatePending = true;
     state.pendingRemoteVersion = ver;
 
-    toast(`Nueva versión ${ver} · actualizando…`);
+    toast(`Nueva versión ${ver} · actualizando ahora…`);
     // No pedir permiso aquí (en móvil congela el teclado). Solo si ya está granted.
     try {
       if (
@@ -13281,8 +13298,8 @@
       ) {
         notifyUser(
           "Q Berries · Actualización",
-          `Nueva versión ${ver}. Se cierra sesión y se recarga.`,
-          { tag: "qb-version-update", url: "/index.html" }
+          `Nueva versión ${ver}. Actualizando ahora (sesión activa).`,
+          { tag: "qb-version-update", url: "/registro/index.html" }
         );
       }
     } catch {
@@ -13293,20 +13310,27 @@
     const copy = $("#versionModalCopy");
     if (copy) {
       copy.textContent =
-        `Nueva versión ${ver}. Se cerrará la sesión y se recargará la app. ` +
-        "Luego inicie sesión de nuevo.";
+        `Nueva versión ${ver}. Actualizando ahora mismo. ` +
+        "Su sesión se mantiene.";
+    }
+    const btn = $("#btnVersionReload");
+    if (btn) {
+      btn.textContent = "Actualizando…";
+      btn.disabled = true;
     }
     modal.hidden = false;
     document.body.classList.add("version-modal-open");
 
     clearTimeout(state.versionReloadTimer);
-    // Rápido: no dejar el overlay encima mucho tiempo
+    // Avisa y actualiza ahí mismo (sesión se mantiene)
     state.versionReloadTimer = setTimeout(() => {
       forceVersionReload(ver).catch(() => {
         unlockVersionUi_();
-        location.replace(`/index.html?updated=1&_v=${Date.now()}`);
+        location.replace(
+          `${versionReloadDest_()}?updated=1&_v=${Date.now()}`
+        );
       });
-    }, 900);
+    }, 350);
   }
 
   async function fetchRemoteVersion_(url) {
@@ -14298,7 +14322,9 @@
     on("#btnVersionReload", "click", () => {
       forceVersionReload(state.pendingRemoteVersion).catch(() => {
         unlockVersionUi_();
-        location.replace(`/index.html?updated=1&_v=${Date.now()}`);
+        location.replace(
+          `${versionReloadDest_()}?updated=1&_v=${Date.now()}`
+        );
       });
     });
   }
@@ -14601,7 +14627,10 @@
           state.versionUpdatePending = false;
         }
         if (justUpdated) {
-          toast("App actualizada · inicie sesión");
+          const kept =
+            hasQrLogin() ||
+            (authenticatedDni() && authenticatedToken());
+          toast(kept ? "App actualizada" : "App actualizada · inicie sesión");
           try {
             if (
               typeof Notification !== "undefined" &&
@@ -14609,8 +14638,13 @@
             ) {
               notifyUser(
                 "Q Berries · Listo",
-                "App actualizada. Inicie sesión con DNI y contraseña.",
-                { tag: "qb-version-ready", url: "/index.html" }
+                kept
+                  ? "App actualizada. Puede seguir trabajando."
+                  : "App actualizada. Inicie sesión con DNI y contraseña.",
+                {
+                  tag: "qb-version-ready",
+                  url: kept ? "/registro/index.html" : "/index.html",
+                }
               );
             }
           } catch {
@@ -14623,7 +14657,9 @@
             "",
             `${u.pathname}${u.search || ""}${u.hash || ""}`
           );
-          setTimeout(() => $("#loginDni")?.focus(), 120);
+          if (!kept) {
+            setTimeout(() => $("#loginDni")?.focus(), 120);
+          }
         }
       } catch {
         /* ignore */
