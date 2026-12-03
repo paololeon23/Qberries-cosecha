@@ -41,7 +41,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v545";
+  const APP_VERSION = "v546";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -2755,14 +2755,27 @@
     return matches[0] || null;
   }
 
-  /** Licapa III usa cualquier lote de Licapa I o Licapa II. */
+  /**
+   * Lotes por fundo/etapa:
+   * - Licapa I / II → solo su etapa (o sin etapa)
+   * - Licapa III → lotes etapa III + también I/II (regla de campo)
+   * Antes: III no incluía etapa "Licapa III" → faltaba p.ej. lote 206
+   */
   function loteMatchesFundo(row, fundo) {
     const fund = normalizeFundo(fundo);
     const etapa = normalizeFundo(row?.etapa);
-    if (!fund || fund === "Licapa III") {
-      return !etapa || etapa === "Licapa I" || etapa === "Licapa II";
+    if (!fund) return true;
+    if (fund === "Licapa III") {
+      return (
+        !etapa ||
+        etapa === "Licapa III" ||
+        etapa === "Licapa I" ||
+        etapa === "Licapa II"
+      );
     }
-    return !etapa || etapa === fund;
+    // I o II: no mezclar lotes de III
+    if (!etapa) return true;
+    return etapa === fund;
   }
 
   /** Lotes del catálogo para el fundo elegido (etapa Licapa I / II). */
@@ -3110,12 +3123,11 @@
         backdrop.hidden = false;
         hydrateIcons(backdrop);
       }
-      if (
-        (kind === "harvestLote" || kind === "lote") &&
-        !state.lotes.length
-      ) {
+      if (kind === "harvestLote" || kind === "lote") {
         loadCatalogs()
-          .then(() => renderPickerList())
+          .then(() => {
+            if (state.picker?.kind === kind) renderPickerList();
+          })
           .catch(() => {});
       }
       if (kind !== "harvestType") {
@@ -3163,9 +3175,13 @@
       backdrop.hidden = false;
       hydrateIcons(backdrop);
     }
-    if ((kind === "lote" || kind === "harvestLote") && !state.lotes.length) {
+    // Siempre refrescar catálogo al abrir lote (evita "Sin lotes para Licapa I"
+    // cuando el celular tenía caché vacía / SW viejo).
+    if (kind === "lote" || kind === "harvestLote") {
       loadCatalogs()
-        .then(() => renderPickerList())
+        .then(() => {
+          if (state.picker?.kind === kind) renderPickerList();
+        })
         .catch(() => {});
     }
     if (kind !== "fundo") {
@@ -3354,9 +3370,24 @@
         state.picker?.kind === "guidesDescarteLote"
           ? "Primero elija lotes en las guías de arriba."
           : state.picker?.kind === "lote" && emptyFundo
-            ? `Sin lotes para ${emptyFundo}.`
-            : "Sin resultados.";
+            ? state.lotes.length
+              ? `Sin lotes para ${emptyFundo}. Pruebe otro fundo o Agregar uno.`
+              : `Cargando lotes de ${emptyFundo}…`
+            : state.lotes.length
+              ? "Sin resultados."
+              : "Cargando lotes…";
       list.innerHTML = `<div class="picker-empty">${emptyMsg}</div>`;
+      // Si el catálogo está vacío, forzar otra carga
+      if (
+        !state.lotes.length &&
+        (state.picker?.kind === "lote" || state.picker?.kind === "harvestLote")
+      ) {
+        loadCatalogs()
+          .then(() => {
+            if (state.picker) renderPickerList();
+          })
+          .catch(() => {});
+      }
       return;
     }
 
