@@ -13,7 +13,7 @@ import { createRequire } from "node:module";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, "..");
-const PORT = Number(process.env.PORT || 5500);
+const PREFERRED_PORT = Number(process.env.PORT || 5500);
 const require = createRequire(import.meta.url);
 
 function loadEnvFile() {
@@ -216,10 +216,22 @@ async function handleGasProxy(req, res, reqUrl) {
     });
   }
   let target = "";
+  let ping = false;
   try {
-    target = new URL(reqUrl, "http://127.0.0.1").searchParams.get("url") || "";
+    const u = new URL(reqUrl, "http://127.0.0.1");
+    target = u.searchParams.get("url") || "";
+    ping = u.searchParams.get("ping") === "1";
   } catch {
     target = "";
+  }
+  // Healthcheck: Live Server no tiene esto → la app detecta 404/405 y avisa
+  if (ping || (req.method === "GET" && !target)) {
+    return send(
+      res,
+      200,
+      { ok: true, proxy: true, local: true },
+      { "Content-Type": "application/json" }
+    );
   }
   if (!/^https:\/\/script\.google\.com\//i.test(target)) {
     return send(
@@ -283,15 +295,38 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, "127.0.0.1", () => {
-  const hasUrl = !!String(process.env.APPS_SCRIPT_URL || "").trim();
-  const hasTok = !!String(process.env.API_TOKEN || "").trim();
-  console.log("");
-  console.log("  QBerries Supervisores · local");
-  console.log(`  → http://127.0.0.1:${PORT}`);
-  console.log(`  APPS_SCRIPT_URL: ${hasUrl ? "OK" : "FALTA en .env"}`);
-  console.log(`  API_TOKEN:       ${hasTok ? "OK" : "FALTA en .env"}`);
-  console.log("  Proxy Apps Script: /api/gas-proxy (evita CORS)");
-  console.log("  No use Live Server de VS Code: use npm start.");
-  console.log("");
-});
+function listenPreferPort(port, triesLeft = 8) {
+  const onError = (err) => {
+    server.off("listening", onListening);
+    if (err?.code === "EADDRINUSE" && triesLeft > 0) {
+      const next = port + 1;
+      console.warn(
+        `  Puerto ${port} ocupado (¿Live Server?) · probando ${next}…`
+      );
+      listenPreferPort(next, triesLeft - 1);
+      return;
+    }
+    console.error(err);
+    process.exit(1);
+  };
+  const onListening = () => {
+    server.off("error", onError);
+    const addr = server.address();
+    const portUsed = typeof addr === "object" && addr ? addr.port : port;
+    const hasUrl = !!String(process.env.APPS_SCRIPT_URL || "").trim();
+    const hasTok = !!String(process.env.API_TOKEN || "").trim();
+    console.log("");
+    console.log("  QBerries Supervisores · local (npm start)");
+    console.log(`  → http://127.0.0.1:${portUsed}`);
+    console.log(`  APPS_SCRIPT_URL: ${hasUrl ? "OK" : "FALTA en .env"}`);
+    console.log(`  API_TOKEN:       ${hasTok ? "OK" : "FALTA en .env"}`);
+    console.log("  Proxy Apps Script: /api/gas-proxy (evita CORS)");
+    console.log("  Cierre Live Server de VS Code si quiere el puerto 5500.");
+    console.log("");
+  };
+  server.once("error", onError);
+  server.once("listening", onListening);
+  server.listen(port, "127.0.0.1");
+}
+
+listenPreferPort(PREFERRED_PORT);
