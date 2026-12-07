@@ -200,7 +200,7 @@ html:not(.has-session) body.app-booting::after {
   animation: app-loading-spin 0.65s linear infinite;
   pointer-events: all;
 }
-/* Con sesión: cambio de pestaña sin spinner ni pantalla en blanco. */
+/* Con sesión: sin spinner de “Iniciando…” (usamos splash con logo). */
 html.has-session body.app-booting::after,
 html.has-session .app-boot-msg {
   display: none !important;
@@ -214,6 +214,31 @@ html.has-session #changePassScreen {
   display: none !important;
   visibility: hidden !important;
   pointer-events: none !important;
+}
+/* Entrada: blanco + logo centrado (nunca pantalla negra al reabrir). */
+#appEntrySplash {
+  position: fixed;
+  inset: 0;
+  z-index: 100000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  background: #ffffff;
+  pointer-events: all;
+}
+#appEntrySplash img {
+  width: min(42vw, 148px);
+  height: auto;
+  display: block;
+}
+html.app-entered #appEntrySplash {
+  display: none !important;
+}
+html.has-session,
+html.has-session body,
+html.has-session body::before {
+  background: #ffffff !important;
 }
 /* Cambio Inicio / Registro / Vincular: sin overlay, sin fade, sin pestañeo. */
 body.app-tab-switch .phone,

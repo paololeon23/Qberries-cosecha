@@ -41,7 +41,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v560";
+  const APP_VERSION = "v561";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -4135,6 +4135,20 @@
     );
   }
 
+  /** Quita splash blanco+logo cuando la UI real ya está lista. */
+  function markAppEntered_() {
+    try {
+      document.documentElement.classList.add("app-entered");
+      const splash = document.getElementById("appEntrySplash");
+      if (splash) {
+        splash.hidden = true;
+        splash.setAttribute("aria-hidden", "true");
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
   function showSecurityLogin(msg, opts = {}) {
     if (syncComputerBlock()) return;
     state.scanProcessing = false;
@@ -4195,6 +4209,8 @@
       $("#btnSecBack").hidden = !hasSession;
     }
     setTimeout(() => $("#loginDni")?.focus(), 80);
+    // Login real visible: ya no hace falta el splash de entrada
+    requestAnimationFrame(() => markAppEntered_());
   }
 
   /** Compat: deja listo el login con DNI ya validado (p. ej. flujos internos). */
@@ -4414,6 +4430,10 @@
       showSecurityLogin("Inicie sesión para continuar");
       return;
     }
+    // Tras pintar Conteo/Guías, quitar splash blanco+logo
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => markAppEntered_())
+    );
     const id = state.identity || getIdentity();
     bindSessionToIdentity(id.dni);
     // El DNI habilita toda la app. Vincular es una ficha opcional de Sistemas.
@@ -5553,6 +5573,7 @@
       document.documentElement.classList.add("has-session");
       document.body.classList.remove("app-booting");
       document.body.classList.add("app-ready");
+      markAppEntered_();
       bindSessionToIdentity(identity.dni);
       loadSessionWorkers();
       seedSessionWorkersFromHarvest();
@@ -14794,6 +14815,7 @@
       if (syncComputerBlock()) {
         document.body.classList.remove("app-booting");
         document.body.classList.add("app-ready");
+        markAppEntered_();
         return;
       }
       let actionLoaderMsg = null;
@@ -14941,6 +14963,10 @@
       warmTabShells().catch(() => {});
       document.body.classList.remove("app-booting");
       document.body.classList.add("app-ready");
+      // Failsafe: si por algún motivo no se ocultó el splash, quitarlo al terminar init
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => markAppEntered_())
+      );
       if (actionLoaderMsg) hideAppLoader();
       else hideAppLoader(true);
       setInterval(updateClock, 30000);
@@ -15202,6 +15228,7 @@
         state.versionUpdatePending = false;
         state.versionReloadRunning = false;
         unlockVersionUi_();
+        markAppEntered_();
       } catch {
         /* ignore */
       }

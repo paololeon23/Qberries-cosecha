@@ -3,15 +3,21 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, user-scalable=no, interactive-widget=resizes-content" />
-  <meta name="theme-color" content="#5ead51" />
+  <meta name="theme-color" content="#ffffff" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="description" content="Vinculación de datos del supervisor QBerries" />
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" href="/assets/icon-192.png" type="image/png" sizes="192x192" />
   <link rel="apple-touch-icon" href="/assets/icon-192.png" />
   <title>QBerries · Vincular datos</title>
+  <style>
+    html,body{background:#fff!important;margin:0;min-height:100%;}
+    #appEntrySplash{position:fixed;inset:0;z-index:100000;display:flex;align-items:center;justify-content:center;background:#fff;}
+    #appEntrySplash img{width:min(42vw,148px);height:auto;display:block;}
+    html.app-entered #appEntrySplash{display:none!important;}
+  </style>
   <script>
     (function(){try{var ua=navigator.userAgent||'';var t=Number(navigator.maxTouchPoints||0);if(/iPhone|iPod/i.test(ua))return;if(/Android.+Mobile/i.test(ua))return;if(/iPad|Tablet/i.test(ua))return;if(/Android/i.test(ua)&&!/Windows|Macintosh|X11|CrOS/i.test(ua))return;if(navigator.platform==='MacIntel'&&t>1)return;if(/Windows NT|Win64|WOW64|Windows\s?10|Windows\s?11/i.test(ua)){document.documentElement.classList.add('is-computer');return;}if(/Macintosh|Mac OS X/i.test(ua)){document.documentElement.classList.add('is-computer');return;}if(/(X11|Linux)/i.test(ua)&&!/Android/i.test(ua)){document.documentElement.classList.add('is-computer');return;}if(/CrOS/i.test(ua)){document.documentElement.classList.add('is-computer');return;}var fine=window.matchMedia('(pointer: fine)').matches;var coarse=window.matchMedia('(pointer: coarse)').matches;if(fine&&!coarse){document.documentElement.classList.add('is-computer');return;}var longSide=Math.max(window.innerWidth||0,window.innerHeight||0);if(longSide>1200&&t===0)document.documentElement.classList.add('is-computer');}catch(e){document.documentElement.classList.add('is-computer');}})();
   </script>
@@ -39,13 +45,16 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/styles.css?v=560" />
-  <script src="/vendor/sweetalert2.all.min.js?v=560" defer></script>
-  <script src="/icons.js?v=560" defer></script>
-  <script src="/api-config.js?v=560" defer></script>
-  <script src="/app.js?v=560" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=561" />
+  <script src="/vendor/sweetalert2.all.min.js?v=561" defer></script>
+  <script src="/icons.js?v=561" defer></script>
+  <script src="/api-config.js?v=561" defer></script>
+  <script src="/app.js?v=561" defer></script>
 </head>
 <body data-page="vinculo" class="app-booting">
+  <div id="appEntrySplash" aria-hidden="true">
+    <img src="/assets/logo-qberries.png" alt="QBerries" width="148" height="148" />
+  </div>
   <div class="computer-block" id="computerBlock" role="alertdialog">
     <div class="computer-block-card">
       <img src="/assets/logo-qberries.png" alt="QBerries" />
