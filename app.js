@@ -41,7 +41,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v553";
+  const APP_VERSION = "v554";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -8188,15 +8188,35 @@
     );
   }
 
+  function unlockGuiasSaveUi_() {
+    state.savingGuias = false;
+    clearTimeout(state.guiasSaveUnlockTimer);
+    state.guiasSaveUnlockTimer = 0;
+    ["#btnSaveGuidesSummary", "#btnCancelGuidesSummary", "#btnCloseGuidesSummary"].forEach(
+      (sel) => {
+        const el = $(sel);
+        if (!el) return;
+        el.disabled = false;
+        el.removeAttribute("disabled");
+      }
+    );
+  }
+
   function openGuidesSummary() {
+    // Si un guardado anterior dejó el candado/botón trabado, soltar al abrir
+    unlockGuiasSaveUi_();
     syncGuidesFromDom();
     saveStore();
     if (!validateGuidesSelectsBeforeSave()) return;
     const modal = $("#guidesSummaryModal");
     const card = $("#guidesSummaryCard");
-    if (!modal || !card) return;
+    if (!modal || !card) {
+      toast("No se pudo abrir el resumen · recargue la app");
+      return;
+    }
     renderGuidesSummaryCard();
     modal.hidden = false;
+    modal.removeAttribute("hidden");
     preloadExcelVendor();
     hydrateIcons(modal);
   }
@@ -8386,32 +8406,68 @@
     };
   }
 
+  /** Huella del contenido (sin timestamps) para no encolar el mismo lote dos veces. */
+  function guiasContentFingerprint_(payload) {
+    try {
+      const guias = (payload?.guias || []).map((g) => [
+        normalizeNumeroGuia(g.numeroGuia),
+        normalizeFundo(g.fundo),
+        String(g.lote || "").trim(),
+        num(g.jarras),
+        num(g.jabas),
+      ]);
+      return JSON.stringify({
+        dni: String(payload?.supervisorDni || "").replace(/\D/g, ""),
+        fecha: String(payload?.fecha || "").slice(0, 10),
+        lic: String(payload?.grupoLic || ""),
+        ajuste: num(payload?.ajusteJarras),
+        descarte: num(payload?.descarteJabas),
+        descarteItems: payload?.descarteItems || [],
+        guias,
+      });
+    } catch {
+      return "";
+    }
+  }
+
   /** Encola cada guardado por separado (no pisa otro pendiente). */
   function queueGuiasForCloud(payload) {
     if (!payload?.id) return false;
     const sendId = guiasSendIdFromPayload(payload);
-    if (sendId && isGuiasSendAcknowledged(sendId)) return true;
+    if (sendId && isGuiasSendAcknowledged(sendId)) return "ack";
+    const fp = guiasContentFingerprint_(payload);
+    if (fp) {
+      const pending = loadCloudDataQueue().some((item) => {
+        if (!isGuiasCloudAction(item.action)) return false;
+        return guiasContentFingerprint_(item.data) === fp;
+      });
+      if (pending) return "dup";
+    }
     enqueueCloudData(
       "registrarGuias",
       payload,
       payload.sendId || payload.id
     );
-    return true;
+    return "queued";
   }
 
   /**
    * Guarda guías en el celular y las encola para la nube.
    * Nunca depende de internet: sin red queda pendiente y se sube al reconectar.
-   * @returns {null | object} payload listo para subir, o null si falta datos
+   * @returns {null | {payload:object, queueStatus:string}}
    */
   function persistAndQueueGuias() {
     saveStore();
     const payload = buildGuiasSyncPayload();
-    if (!payload.supervisorDni || !payload.supervisorNombre) return null;
-    if (!payload.guias?.length) return null;
-    queueGuiasForCloud(payload);
+    if (!payload.supervisorDni || !payload.supervisorNombre) {
+      return { payload: null, error: "supervisor" };
+    }
+    if (!payload.guias?.length) {
+      return { payload: null, error: "empty" };
+    }
+    const queueStatus = queueGuiasForCloud(payload);
     updateNetworkUI();
-    return payload;
+    return { payload, queueStatus };
   }
 
   function flushGuiasInBackground() {
@@ -8458,7 +8514,10 @@
     e?.preventDefault?.();
     e?.stopPropagation?.();
     if (!requireQrLogin()) return;
-    if (state.savingGuias) return;
+    if (state.savingGuias) {
+      toast("Espere · ya se está guardando");
+      return;
+    }
     syncGuidesFromDom();
     if (!state.guias.length) {
       toast("No hay guías para guardar");
@@ -8466,28 +8525,36 @@
     }
     if (!validateGuidesSelectsBeforeSave()) return;
 
-    const btnSave = $("#btnSaveGuidesSummary");
-    const btnCancel = $("#btnCancelGuidesSummary");
-    const btnClose = $("#btnCloseGuidesSummary");
-    const unlock = () => {
-      state.savingGuias = false;
-      if (btnSave) btnSave.disabled = false;
-      if (btnCancel) btnCancel.disabled = false;
-      if (btnClose) btnClose.disabled = false;
-    };
-
     // Solo guardar (celular + nube). NO descarga Excel.
     state.savingGuias = true;
-    if (btnSave) btnSave.disabled = true;
-    if (btnCancel) btnCancel.disabled = true;
-    if (btnClose) btnClose.disabled = true;
+    ["#btnSaveGuidesSummary", "#btnCancelGuidesSummary", "#btnCloseGuidesSummary"].forEach(
+      (sel) => {
+        const el = $(sel);
+        if (el) el.disabled = true;
+      }
+    );
+    clearTimeout(state.guiasSaveUnlockTimer);
+    // Failsafe: nunca dejar Guardar muerto (cambio de pestaña / error raro)
+    state.guiasSaveUnlockTimer = setTimeout(unlockGuiasSaveUi_, 10000);
 
     try {
-      const payload = persistAndQueueGuias();
+      const result = persistAndQueueGuias();
+      const payload = result?.payload;
       if (!payload) {
-        unlock();
-        toast("Falta supervisor para guardar");
+        unlockGuiasSaveUi_();
+        toast(
+          result?.error === "empty"
+            ? "Complete al menos una guía con datos"
+            : "Falta supervisor para guardar"
+        );
         return;
+      }
+
+      if (result.queueStatus === "dup") {
+        // Ya estaba en cola: limpiar pantalla igual, sin segundo POST
+        toast("Ya estaba pendiente de subir · no se duplicó");
+      } else if (result.queueStatus === "ack") {
+        toast("Este registro ya se subió antes");
       }
 
       pushGuiasHistory(payload);
@@ -8508,18 +8575,20 @@
       updateMeta();
       updateNetworkUI();
 
-      if (!navigator.onLine) {
-        toast("Guardado · pantalla limpia · pendiente de subir");
-      } else {
-        toast("Guardado · pantalla limpia · subiendo…");
+      if (result.queueStatus === "queued") {
+        if (!navigator.onLine) {
+          toast("Guardado · pantalla limpia · pendiente de subir");
+        } else {
+          toast("Guardado · pantalla limpia · subiendo…");
+        }
+        flushGuiasInBackground();
       }
-
-      flushGuiasInBackground();
     } catch {
       toast("No se pudo guardar · intente de nuevo");
     } finally {
-      // Evita doble toque; siempre libera el candado aunque falle algo arriba.
-      setTimeout(unlock, 800);
+      // Evita doble toque; libera candado (consulta DOM actual, no nodos viejos)
+      clearTimeout(state.guiasSaveUnlockTimer);
+      state.guiasSaveUnlockTimer = setTimeout(unlockGuiasSaveUi_, 700);
     }
   }
 
@@ -13025,22 +13094,30 @@
 
   async function syncToCloud() {
     if (!requireQrLogin()) return;
-    if (state.savingGuias) return;
+    if (state.savingGuias) {
+      toast("Espere · ya se está guardando");
+      return;
+    }
     if (!state.guias.length) {
       toast("No hay guías para subir");
       return;
     }
 
     state.savingGuias = true;
-    const payload = persistAndQueueGuias();
+    const result = persistAndQueueGuias();
+    const payload = result?.payload;
     if (!payload) {
-      state.savingGuias = false;
-      toast("Falta supervisor para subir");
+      unlockGuiasSaveUi_();
+      toast(
+        result?.error === "empty"
+          ? "Complete al menos una guía con datos"
+          : "Falta supervisor para subir"
+      );
       return;
     }
 
     if (!navigator.onLine) {
-      state.savingGuias = false;
+      unlockGuiasSaveUi_();
       toast("Guardado en el celular · pendiente hasta tener internet");
       return;
     }
@@ -13048,9 +13125,9 @@
     toast("Subiendo…");
     try {
       await ensureNotifyPermission();
-      const result = await flushCloudDataQueue();
+      const flushResult = await flushCloudDataQueue();
       // Si quedan 0 pendientes totales, updateNetworkUI ya notificó "todo subió bien".
-      if ((result?.remain || 0) > 0) {
+      if ((flushResult?.remain || 0) > 0) {
         notifyUser(
           "Q Berries · Pendiente",
           "Pendiente de subir · se reintentará solo",
@@ -13064,7 +13141,7 @@
         { tag: "qb-guias-offline" }
       );
     } finally {
-      state.savingGuias = false;
+      unlockGuiasSaveUi_();
     }
   }
 
@@ -13721,6 +13798,34 @@
   }
 
   function bindPhoneHandlers() {
+    // Resumen de guías: delegación 1 sola vez (soft-nav no pierde ni duplica handlers)
+    if (!bindPhoneHandlers._guidesSummaryDelegated) {
+      bindPhoneHandlers._guidesSummaryDelegated = true;
+      document.addEventListener(
+        "click",
+        (e) => {
+          const saveBtn = e.target?.closest?.("#btnSaveGuidesSummary");
+          if (saveBtn) {
+            saveGuidesSummary(e);
+            return;
+          }
+          const closeBtn = e.target?.closest?.(
+            "#btnCloseGuidesSummary, #btnCancelGuidesSummary"
+          );
+          if (closeBtn) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (state.savingGuias) {
+              toast("Espere · ya se está guardando");
+              return;
+            }
+            closeGuidesSummary();
+          }
+        },
+        true
+      );
+    }
+
     on("#cards", "click", onCardsClick);
     on("#cards", "input", onCardsInput);
     on("#cards", "change", onCardsInput);
@@ -13771,19 +13876,6 @@
       if (!requireQrLogin()) return;
       openGuidesSummary();
     });
-    on("#btnCloseGuidesSummary", "click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (state.savingGuias) return;
-      closeGuidesSummary();
-    });
-    on("#btnCancelGuidesSummary", "click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (state.savingGuias) return;
-      closeGuidesSummary();
-    });
-    on("#btnSaveGuidesSummary", "click", saveGuidesSummary);
     on("#btnGuidesLic", "click", () => openPicker("guidesLic"));
     on("#btnGuidesAjusteInfo", "click", (e) => {
       e.preventDefault();
