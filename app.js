@@ -41,7 +41,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v551";
+  const APP_VERSION = "v552";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -1198,8 +1198,7 @@
 
   function isComputerScreen() {
     try {
-      // Local (npm start / Live Server): permitir PC para pruebas
-      if (isLocalDev()) return false;
+      // También en localhost/Live Server: PC no debe ver login ni app
       const cap = window.Capacitor?.getPlatform?.() || "";
       if (cap === "ios" || cap === "android") return false;
       const ua = String(navigator.userAgent || "");
