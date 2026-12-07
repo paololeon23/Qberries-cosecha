@@ -41,7 +41,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v552";
+  const APP_VERSION = "v553";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -2344,17 +2344,89 @@
     }
   }
 
+  /** Libera espacio en localStorage cuando se llena la cuota del celular. */
+  function freeLocalStorageSpace_(level = 1) {
+    const drop = (key) => {
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        /* ignore */
+      }
+    };
+    // 1) Cachés grandes / regenerables
+    drop(TAB_SHELL_LS_KEY);
+    drop("qb-tab-shells-v1");
+    drop(GUIAS_FEED_DAY_CACHE_KEY);
+    drop(CATALOG_CACHE_KEY);
+    drop(PERSONAS_META_KEY);
+    try {
+      tabShellCache.clear();
+    } catch {
+      /* ignore */
+    }
+    if (level < 2) return;
+    // 2) Historiales (no bloquean el trabajo del día)
+    drop(HARVEST_HISTORY_KEY);
+    drop(GUIAS_HISTORY_KEY);
+    drop(HARVEST_FINISHED_LOTES_KEY);
+    drop(HARVEST_DRIVE_URL_KEY);
+    drop(GUIAS_SENT_KEY);
+    if (level < 3) return;
+    // 3) Último recurso: recortar guías en memoria (dejar las 12 más recientes)
+    try {
+      if (Array.isArray(state.guias) && state.guias.length > 12) {
+        state.guias = state.guias.slice(-12);
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function safeLocalSet_(key, value, opts = {}) {
+    const raw = typeof value === "string" ? value : JSON.stringify(value);
+    try {
+      localStorage.setItem(key, raw);
+      return true;
+    } catch (err) {
+      const name = String(err?.name || err?.message || "");
+      if (
+        !/QuotaExceeded|QUOTA_EXCEEDED|NS_ERROR_DOM_QUOTA/i.test(name) &&
+        err?.code !== 22
+      ) {
+        return false;
+      }
+      for (let level = 1; level <= 3; level += 1) {
+        freeLocalStorageSpace_(level);
+        try {
+          localStorage.setItem(key, raw);
+          if (opts.warn !== false) {
+            toast("Espacio lleno · se limpió caché del celular");
+          }
+          return true;
+        } catch {
+          /* try next level */
+        }
+      }
+      if (opts.warn !== false) {
+        toast("No hay espacio para guardar · libere memoria del celular");
+      }
+      return false;
+    }
+  }
+
   function saveStore() {
-    localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({
-        v: 4,
-        savedAt: new Date().toISOString(),
-        session: state.session,
-        guias: state.guias,
-      })
-    );
-    updateMeta();
+    const payload = {
+      v: 4,
+      savedAt: new Date().toISOString(),
+      session: state.session,
+      guias: state.guias,
+    };
+    if (!safeLocalSet_(STORAGE_KEY, payload)) return;
+    try {
+      updateMeta();
+    } catch {
+      /* ignore */
+    }
   }
 
   function loadHarvest() {
@@ -2388,10 +2460,10 @@
   function saveHarvest() {
     try {
       syncCurrentHarvestDraft();
-      localStorage.setItem(
-        HARVEST_KEY,
-        JSON.stringify({ ...state.harvest, savedAt: new Date().toISOString() })
-      );
+      safeLocalSet_(HARVEST_KEY, {
+        ...state.harvest,
+        savedAt: new Date().toISOString(),
+      });
     } catch {
       toast("No hay espacio para guardar · libere memoria del celular");
     }
