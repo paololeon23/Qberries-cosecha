@@ -1,4 +1,4 @@
-const CACHE = "qb-supervisores-v561";
+const CACHE = "qb-supervisores-v562";
 const CORE_ASSETS = [
   "/",
   "/index.html",
@@ -18,6 +18,11 @@ const CORE_ASSETS = [
   "/assets/icon-192.png",
   "/assets/icon-512.png",
   "/assets/apple-touch-icon.png",
+  "/assets/splash-startup.png",
+  "/assets/splash-1170x2532.png",
+  "/assets/splash-1179x2556.png",
+  "/assets/splash-1290x2796.png",
+  "/assets/splash-1125x2436.png",
   "/data/supervisores-cosecha.json",
   "/data/lotes-licapa.json",
   "/data/grupos-licapa.json",
