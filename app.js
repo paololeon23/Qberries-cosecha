@@ -41,7 +41,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v555";
+  const APP_VERSION = "v556";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -242,10 +242,24 @@
   }
 
   /**
+   * En local (npm start) pasa por /api/gas-proxy para evitar CORS de Live Server.
+   * En Netlify/producción: POST directo a /exec.
+   */
+  function appsScriptRequestUrl_(directUrl) {
+    const url = String(directUrl || "").trim();
+    if (!url) return "";
+    if (isLocalDev()) {
+      return `/api/gas-proxy?url=${encodeURIComponent(url)}`;
+    }
+    return url;
+  }
+
+  /**
    * POST directo a Code.gs (text/plain evita preflight CORS).
    */
   async function postSupervisoresToAppsScript(action, payload) {
-    const url = scriptSupervisoresUrl();
+    const direct = scriptSupervisoresUrl();
+    const url = appsScriptRequestUrl_(direct);
     if (!url) {
       return {
         ok: false,
@@ -277,7 +291,9 @@
     } catch {
       return {
         ok: false,
-        error: "No se pudo contactar Code.gs. Revise internet y la URL /exec.",
+        error: isLocalDev()
+          ? "CORS/local: use npm start (no Live Server) · http://127.0.0.1:5500"
+          : "No se pudo contactar Code.gs. Revise internet y la URL /exec.",
       };
     }
   }
@@ -298,7 +314,8 @@
    * text/plain evita preflight CORS con Apps Script.
    */
   async function postGuiasToAppsScript(data) {
-    const url = scriptGuiasUrl();
+    const direct = scriptGuiasUrl();
+    const url = appsScriptRequestUrl_(direct);
     if (!url) throw new Error("Falta URL de guías en api-config.js");
     if (!data || typeof data !== "object") {
       return { ok: false, message: "Payload de guías vacío" };
@@ -361,8 +378,8 @@
 
   /** GET rápido al Sheet de guías (por fecha y DNI opcional). */
   async function fetchGuiasDayFromServer(fecha, dni) {
-    const url = scriptGuiasUrl();
-    if (!url || !navigator.onLine) return null;
+    const direct = scriptGuiasUrl();
+    if (!direct || !navigator.onLine) return null;
     const qs = new URLSearchParams({
       action: "listarGuias",
       fecha: fecha || todayISO(),
@@ -370,8 +387,10 @@
     });
     const dniQ = String(dni || "").replace(/\D/g, "");
     if (dniQ) qs.set("dni", dniQ);
+    const target = `${direct}?${qs.toString()}`;
+    const url = appsScriptRequestUrl_(target);
     try {
-      const res = await fetch(`${url}?${qs.toString()}`, {
+      const res = await fetch(url, {
         method: "GET",
         redirect: "follow",
       });
@@ -507,7 +526,8 @@
   }
 
   async function uploadHarvestExcelToDrive(snapshot, opts = {}) {
-    const url = scriptExcelDriveUrl();
+    const direct = scriptExcelDriveUrl();
+    const url = appsScriptRequestUrl_(direct);
     if (!url) {
       return {
         ok: false,

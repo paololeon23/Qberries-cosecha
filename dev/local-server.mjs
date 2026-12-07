@@ -208,9 +208,64 @@ function serveStatic(req, res) {
   return send(res, 200, data, { "Content-Type": type });
 }
 
+async function handleGasProxy(req, res, reqUrl) {
+  if (req.method === "OPTIONS") return send(res, 204, "");
+  if (req.method !== "POST" && req.method !== "GET") {
+    return send(res, 405, { ok: false, error: "Method Not Allowed" }, {
+      "Content-Type": "application/json",
+    });
+  }
+  let target = "";
+  try {
+    target = new URL(reqUrl, "http://127.0.0.1").searchParams.get("url") || "";
+  } catch {
+    target = "";
+  }
+  if (!/^https:\/\/script\.google\.com\//i.test(target)) {
+    return send(
+      res,
+      400,
+      { ok: false, error: "URL Apps Script inválida" },
+      { "Content-Type": "application/json" }
+    );
+  }
+  try {
+    const raw =
+      req.method === "POST" || req.method === "PUT" ? await readBody(req) : "";
+    const upstream = await fetch(target, {
+      method: req.method,
+      redirect: "follow",
+      headers:
+        req.method === "POST"
+          ? { "Content-Type": "text/plain;charset=utf-8" }
+          : { Accept: "application/json,text/plain,*/*" },
+      body: req.method === "POST" ? raw : undefined,
+    });
+    const text = await upstream.text();
+    return send(res, 200, text, {
+      "Content-Type": "application/json; charset=utf-8",
+    });
+  } catch (err) {
+    console.error("[local] gas-proxy:", err);
+    return send(
+      res,
+      502,
+      {
+        ok: false,
+        error: err?.message || "No se pudo contactar Apps Script",
+        local: true,
+      },
+      { "Content-Type": "application/json" }
+    );
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const url = req.url || "/";
+    if (url.startsWith("/api/gas-proxy")) {
+      return await handleGasProxy(req, res, url);
+    }
     const fn = url.match(/^\/\.netlify\/functions\/([a-zA-Z0-9_-]+)/);
     if (fn) {
       return await handleFunction(fn[1], req, res);
@@ -236,6 +291,7 @@ server.listen(PORT, "127.0.0.1", () => {
   console.log(`  → http://127.0.0.1:${PORT}`);
   console.log(`  APPS_SCRIPT_URL: ${hasUrl ? "OK" : "FALTA en .env"}`);
   console.log(`  API_TOKEN:       ${hasTok ? "OK" : "FALTA en .env"}`);
-  console.log("  No use Live Server: aquí sí funcionan los POST.");
+  console.log("  Proxy Apps Script: /api/gas-proxy (evita CORS)");
+  console.log("  No use Live Server de VS Code: use npm start.");
   console.log("");
 });
