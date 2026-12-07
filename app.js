@@ -41,7 +41,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v554";
+  const APP_VERSION = "v555";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -4841,17 +4841,53 @@
    * Reintenta colas al volver internet / al abrir la app.
    * Guías + Drive no dependen de Netlify; vínculo sí.
    */
+  /** Pide al SW reintentar subidas cuando vuelva la red (aunque la app esté en 2.º plano). */
+  function registerBackgroundSync_() {
+    try {
+      if (!("serviceWorker" in navigator) || !navigator.onLine) return;
+      navigator.serviceWorker.ready
+        .then((reg) => {
+          if (!reg?.sync?.register) return null;
+          return reg.sync.register("qb-flush-pending");
+        })
+        .catch(() => {});
+    } catch {
+      /* ignore · no todos los navegadores lo soportan */
+    }
+  }
+
+  /** Al volver a la app: no esperar el backoff de reintento. */
+  function clearCloudQueueRetryDelays_() {
+    try {
+      const queue = loadCloudDataQueue();
+      if (!queue.length) return;
+      let changed = false;
+      const next = queue.map((item) => {
+        if (!item?.nextRetryAt) return item;
+        changed = true;
+        const copy = { ...item };
+        delete copy.nextRetryAt;
+        return copy;
+      });
+      if (changed) saveCloudDataQueue(next);
+    } catch {
+      /* ignore */
+    }
+  }
+
   function flushPendingUploadsOnReconnect() {
     if (!navigator.onLine) return;
     ensureNotifyPermission().catch(() => {});
+    clearCloudQueueRetryDelays_();
     flushDriveQueue().catch(() => {});
-    // Guías (Apps Script) y cosecha en cola: no bloquear por Netlify.
+    // Guías van directo a Apps Script: NUNCA esperar Netlify
     flushCloudDataQueue().catch(() => {});
     ensureCloudReady_(2000)
       .then((ok) => {
         if (ok) flushVinculoQueue().catch(() => {});
       })
       .catch(() => {});
+    registerBackgroundSync_();
   }
 
   async function flushVinculoQueue() {
@@ -8448,6 +8484,7 @@
       payload,
       payload.sendId || payload.id
     );
+    registerBackgroundSync_();
     return "queued";
   }
 
@@ -14932,13 +14969,14 @@
       }, 8000);
 
       // Datos en segundo plano (no bloquean UI)
+      // Guías/cola: subir YA si hay internet (no depender de ping Netlify)
       if (navigator.onLine) {
+        flushPendingUploadsOnReconnect();
         detectNetlify(2500)
           .then((ok) => {
-            if (ok) {
-              flushVinculoQueue().catch(() => {});
-              flushCloudDataQueue().catch(() => {});
-            }
+            state.netlifyReady = !!ok;
+            state.cloudApi = !!ok;
+            if (ok) flushVinculoQueue().catch(() => {});
           })
           .catch(() => {
             state.netlifyReady = false;
@@ -14947,6 +14985,18 @@
       } else {
         state.netlifyReady = false;
         state.cloudApi = false;
+        registerBackgroundSync_();
+      }
+
+      // SW pide flush (Background Sync / mensaje)
+      try {
+        navigator.serviceWorker?.addEventListener?.("message", (ev) => {
+          if (ev?.data?.type === "FLUSH_QUEUES") {
+            flushPendingUploadsOnReconnect();
+          }
+        });
+      } catch {
+        /* ignore */
       }
 
       const trabEl = $("#trabCount");
@@ -15012,7 +15062,11 @@
           .catch(() => {});
       });
       document.addEventListener("visibilitychange", () => {
-        if (document.hidden) return;
+        if (document.hidden) {
+          // Al ir a 2.º plano: pedir sync para cuando vuelva la red
+          registerBackgroundSync_();
+          return;
+        }
         // Si el modal de update quedó a medias (timers Android), insistir / desbloquear
         if (state.versionUpdatePending && !state.versionReloadRunning) {
           kickVersionReload_(state.pendingRemoteVersion);
@@ -15038,6 +15092,7 @@
           return;
         }
         if (!navigator.onLine) return;
+        flushPendingUploadsOnReconnect();
         checkCloudVersion().catch(() => {});
       });
       window.addEventListener("offline", () => {
@@ -15136,6 +15191,7 @@
     if (state.versionUpdatePending) {
       state.versionUpdatePending = false;
     }
+    if (navigator.onLine) flushPendingUploadsOnReconnect();
     if (!e.persisted) return;
     refreshTopnav();
   });

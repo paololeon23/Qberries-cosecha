@@ -1,4 +1,4 @@
-const CACHE = "qb-supervisores-v554";
+const CACHE = "qb-supervisores-v555";
 const CORE_ASSETS = [
   "/",
   "/index.html",
@@ -99,6 +99,20 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+async function askClientsToFlush_() {
+  const clients = await self.clients.matchAll({
+    type: "window",
+    includeUncontrolled: true,
+  });
+  for (const client of clients) {
+    try {
+      client.postMessage({ type: "FLUSH_QUEUES" });
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 self.addEventListener("message", (event) => {
   const type = event.data?.type || event.data;
   if (type === "SKIP_WAITING") {
@@ -126,6 +140,12 @@ self.addEventListener("message", (event) => {
         .catch(() => null)
     );
   }
+});
+
+// Cuando vuelve internet (app en 2.º plano): pedir a las pestañas que suban pendientes
+self.addEventListener("sync", (event) => {
+  if (event.tag !== "qb-flush-pending") return;
+  event.waitUntil(askClientsToFlush_());
 });
 
 self.addEventListener("notificationclick", (event) => {
