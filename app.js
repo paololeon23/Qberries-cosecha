@@ -41,7 +41,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v549";
+  const APP_VERSION = "v550";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -1204,19 +1204,40 @@
       if (cap === "ios" || cap === "android") return false;
       const ua = String(navigator.userAgent || "");
       const touchPoints = Number(navigator.maxTouchPoints || 0);
-      if (/iPhone|iPod|Android.+Mobile/i.test(ua)) return false;
-      if (/iPad|Android(?!.*Mobile)|Tablet/i.test(ua)) return false;
+      // Celular / tablet reales (UA) → permitir
+      if (/iPhone|iPod/i.test(ua)) return false;
+      if (/Android.+Mobile/i.test(ua)) return false;
+      if (/iPad|Tablet/i.test(ua)) return false;
+      // Android tablet (sin "Mobile") y sin señales de escritorio
+      if (/Android/i.test(ua) && !/Windows|Macintosh|X11|CrOS/i.test(ua)) {
+        return false;
+      }
+      // iPadOS reciente se reporta como MacIntel con multi-touch
       if (navigator.platform === "MacIntel" && touchPoints > 1) return false;
-      const w = Number(window.innerWidth || 0);
-      const longSide = Math.max(w, Number(window.innerHeight || 0));
+
+      // Escritorio: bloquear SIEMPRE (antes w<=1024 o touch laptop dejaban pasar)
+      if (/Windows NT|Win64|WOW64|Windows\s?10|Windows\s?11/i.test(ua)) {
+        return true;
+      }
+      if (/Macintosh|Mac OS X/i.test(ua)) return true;
+      if (/(X11|Linux)/i.test(ua) && !/Android/i.test(ua)) return true;
+      if (/CrOS/i.test(ua)) return true;
+
+      // Mouse fino sin touch grueso → PC
+      const fine = window.matchMedia("(pointer: fine)").matches;
       const coarse = window.matchMedia("(pointer: coarse)").matches;
-      const touch = touchPoints > 0 || coarse;
-      /* Toggle device emulation (celular/tablet): viewport chico. */
-      if (w <= 1024) return false;
-      if (touch && longSide <= 1366) return false;
-      return true;
-    } catch {
+      if (fine && !coarse) return true;
+
+      // Pantalla grande sin UA móvil
+      const longSide = Math.max(
+        Number(window.innerWidth || 0),
+        Number(window.innerHeight || 0)
+      );
+      if (longSide > 1200 && touchPoints === 0) return true;
+
       return false;
+    } catch {
+      return true;
     }
   }
 
