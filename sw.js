@@ -1,4 +1,4 @@
-const CACHE = "qb-supervisores-v558";
+const CACHE = "qb-supervisores-v559";
 const CORE_ASSETS = [
   "/",
   "/index.html",
@@ -104,6 +104,7 @@ async function askClientsToFlush_() {
     type: "window",
     includeUncontrolled: true,
   });
+  // App minimizada / 2.º plano: pedir flush a todas las ventanas abiertas
   for (const client of clients) {
     try {
       client.postMessage({ type: "FLUSH_QUEUES" });
@@ -111,7 +112,15 @@ async function askClientsToFlush_() {
       /* ignore */
     }
   }
+  // Si no hay ventana (app cerrada del todo), no se puede leer localStorage aquí.
+  // Al reabrir, init/pageshow hace flush de inmediato.
+  return clients.length;
 }
+
+// Red recuperada a nivel SW: insistir en flush (Android a veces no dispara "online" a la página)
+self.addEventListener("online", () => {
+  askClientsToFlush_().catch(() => {});
+});
 
 self.addEventListener("message", (event) => {
   const type = event.data?.type || event.data;

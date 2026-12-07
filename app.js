@@ -41,7 +41,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v558";
+  const APP_VERSION = "v559";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -4854,7 +4854,14 @@
   /** Pide al SW reintentar subidas cuando vuelva la red (aunque la app esté en 2.º plano). */
   function registerBackgroundSync_() {
     try {
-      if (!("serviceWorker" in navigator) || !navigator.onLine) return;
+      if (!("serviceWorker" in navigator)) return;
+      // Registrar SIEMPRE con pendientes, también offline: así el SW dispara al volver internet
+      // sin depender de reabrir la app.
+      const hasPending =
+        loadCloudDataQueue().length > 0 ||
+        loadVinculoQueue().length > 0 ||
+        loadDriveQueue().length > 0;
+      if (!hasPending) return;
       navigator.serviceWorker.ready
         .then((reg) => {
           if (!reg?.sync?.register) return null;
@@ -4866,17 +4873,23 @@
     }
   }
 
-  /** Al volver a la app: no esperar el backoff de reintento. */
+  /** Al volver a la app / flush: no esperar backoff ni dejar intentos “quemados”. */
   function clearCloudQueueRetryDelays_() {
     try {
       const queue = loadCloudDataQueue();
       if (!queue.length) return;
       let changed = false;
       const next = queue.map((item) => {
-        if (!item?.nextRetryAt) return item;
+        if (!item) return item;
+        const stuck = (item.attempts || 0) >= MAX_CLOUD_QUEUE_ATTEMPTS;
+        if (!item.nextRetryAt && !stuck) return item;
         changed = true;
         const copy = { ...item };
         delete copy.nextRetryAt;
+        if (stuck) {
+          copy.attempts = Math.max(0, MAX_CLOUD_QUEUE_ATTEMPTS - 3);
+          delete copy.lastError;
+        }
         return copy;
       });
       if (changed) saveCloudDataQueue(next);
@@ -4886,7 +4899,12 @@
   }
 
   function flushPendingUploadsOnReconnect() {
-    if (!navigator.onLine) return;
+    // Sin red: dejar Background Sync armado para subir solos al reconectar
+    if (!navigator.onLine) {
+      registerBackgroundSync_();
+      updateNetworkUI();
+      return;
+    }
     ensureNotifyPermission().catch(() => {});
     clearCloudQueueRetryDelays_();
     flushDriveQueue().catch(() => {});
@@ -15109,6 +15127,8 @@
         state.online = false;
         updateNetworkUI();
         toast("Sin internet · se guarda en el celular");
+        // Armar Background Sync: al volver internet sube solo (sin reabrir)
+        registerBackgroundSync_();
       });
 
       setInterval(() => {
