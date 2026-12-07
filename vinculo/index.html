@@ -67,17 +67,41 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/styles.css?v=566" />
-  <script src="/vendor/sweetalert2.all.min.js?v=566" defer></script>
-  <script src="/icons.js?v=566" defer></script>
-  <script src="/api-config.js?v=566" defer></script>
-  <script src="/app.js?v=566" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=567" />
+  <script src="/vendor/sweetalert2.all.min.js?v=567" defer></script>
+  <script src="/icons.js?v=567" defer></script>
+  <script src="/api-config.js?v=567" defer></script>
+  <script src="/app.js?v=567" defer></script>
 </head>
 <body data-page="vinculo" class="app-booting">
   <div id="appEntrySplash" aria-hidden="true">
     <img src="/assets/logo-qberries.png" alt="QBerries" width="148" height="148" fetchpriority="high" decoding="async" onerror="this.parentNode.classList.add('is-fallback')" />
     <span class="splash-fallback" aria-hidden="true"></span>
   </div>
+  <script>
+    (function () {
+      try {
+        document.documentElement.style.background = "#fff";
+        setTimeout(function () {
+          try {
+            if (document.documentElement.classList.contains("app-entered")) return;
+            document.documentElement.style.background = "#fff";
+            if (document.body) {
+              document.body.style.background = "#fff";
+              document.body.classList.remove("app-booting");
+              document.body.classList.add("app-ready");
+            }
+            var s = document.getElementById("appEntrySplash");
+            if (s) {
+              s.hidden = false;
+              s.style.display = "flex";
+              s.style.background = "#fff";
+            }
+          } catch (e2) {}
+        }, 3200);
+      } catch (e) {}
+    })();
+  </script>
   <div class="computer-block" id="computerBlock" role="alertdialog">
     <div class="computer-block-card">
       <img src="/assets/logo-qberries.png" alt="QBerries" />
@@ -411,6 +435,7 @@
   </div>
 </body>
 </html>
+
 
 
 

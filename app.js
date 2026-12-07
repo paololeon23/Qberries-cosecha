@@ -41,7 +41,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v566";
+  const APP_VERSION = "v567";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -4141,6 +4141,10 @@
   function markAppEntered_() {
     try {
       state.bootDone = true;
+      if (state._bootWatchdog) {
+        clearTimeout(state._bootWatchdog);
+        state._bootWatchdog = 0;
+      }
       document.documentElement.classList.add("app-entered");
       document.documentElement.style.background = "#ffffff";
       if (document.body) document.body.style.background = "#ffffff";
@@ -4149,6 +4153,7 @@
         splash.hidden = true;
         splash.setAttribute("aria-hidden", "true");
       }
+      bootLog_("entered");
     } catch {
       /* ignore */
     }
@@ -4185,6 +4190,90 @@
     } else {
       registerBackgroundSync_();
     }
+  }
+
+  function bootLog_(step) {
+    try {
+      if (!state._bootT0) state._bootT0 = Date.now();
+      const t = Date.now() - state._bootT0;
+      const prev = JSON.parse(sessionStorage.getItem("qb-boot-log") || "[]");
+      const next = Array.isArray(prev) ? prev : [];
+      next.push({ t, step: String(step || ""), v: APP_VERSION });
+      while (next.length > 50) next.shift();
+      sessionStorage.setItem("qb-boot-log", JSON.stringify(next));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /** Si el cold start se cuelga: forzar UI visible (nunca negra permanente). */
+  function forceRevealAppUi_() {
+    try {
+      bootLog_("force-reveal");
+      ensureLightCanvas_();
+      document.body.classList.remove(
+        "app-booting",
+        "session-booting",
+        "app-busy",
+        "app-navigating"
+      );
+      document.body.classList.add("app-ready");
+      hideSessionBootLoader(true);
+      hideAppLoader(true);
+      unlockVersionUi_();
+      // Restaurar sesión local sin red
+      if (authenticatedDni() && authenticatedToken()) {
+        clearLoggedOutFlag();
+        document.documentElement.classList.add("has-session");
+        if (!getIdentity()?.dni) {
+          const dni = authenticatedDni();
+          const persona = lookupSupervisor(dni) || {};
+          setIdentity({
+            dni,
+            nombre: persona.nombre || "",
+            cargo: persona.cargo || "SUPERVISOR DE COSECHA",
+          });
+        }
+        try {
+          showMainFlow();
+        } catch {
+          /* ignore */
+        }
+      } else {
+        try {
+          const harvest = $("#harvestScreen");
+          const vin = $("#vinculoScreen");
+          const sec = $("#securityScreen");
+          if (harvest && !harvest.hidden) {
+            /* ok */
+          } else if (vin && !vin.hidden) {
+            /* ok */
+          } else if (sec) {
+            sec.hidden = false;
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+      markAppEntered_();
+    } catch {
+      try {
+        markAppEntered_();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  function startColdBootWatchdog_() {
+    if (state._bootWatchdog) return;
+    state._bootWatchdog = window.setTimeout(() => {
+      state._bootWatchdog = 0;
+      if (state.bootDone && document.documentElement.classList.contains("app-entered")) {
+        return;
+      }
+      forceRevealAppUi_();
+    }, 2800);
   }
 
   function showSecurityLogin(msg, opts = {}) {
@@ -14852,11 +14941,16 @@
 
   async function init() {
     try {
+      state._bootT0 = Date.now();
+      bootLog_("init-start");
+      ensureLightCanvas_();
+      startColdBootWatchdog_();
       // PC / pantalla de escritorio: solo aviso, sin login ni app
       if (syncComputerBlock()) {
         document.body.classList.remove("app-booting");
         document.body.classList.add("app-ready");
         markAppEntered_();
+        bootLog_("computer-block");
         return;
       }
       let actionLoaderMsg = null;
@@ -14878,8 +14972,8 @@
       }
       ensureAppLoader();
       ensureSessionBootLoader();
-      const bootHandled = await finishSessionBootOnArrival();
-      if (!bootHandled && actionLoaderMsg) showAppLoader(actionLoaderMsg);
+      // Cold start: NO await aquí (antes bloqueaba el primer paint)
+      const sessionBootPromise = finishSessionBootOnArrival().catch(() => false);
       if (
         !hasSession &&
         document.body.classList.contains("app-booting") &&
@@ -14895,7 +14989,13 @@
       closePicker();
       closeModal();
       closeSheets();
-      loadStore();
+      // Restaurar SOLO local (sin red) → UI inmediata
+      bootLog_("local-restore");
+      try {
+        loadStore();
+      } catch (e) {
+        bootLog_("loadStore-err");
+      }
       // Lotes/grupos desde caché local (offline / tras update)
       try {
         const cached = loadCachedCatalogBase_();
@@ -14911,41 +15011,48 @@
       } catch {
         /* ignore */
       }
-      loadTabShellsFromStorage();
-      loadHarvest();
-      loadSessionManualPersonas();
-      loadSessionWorkers();
-      // Todo trabajador ya cargado entra al listado de la sesión.
-      seedSessionWorkersFromHarvest();
+      try {
+        loadTabShellsFromStorage();
+        loadHarvest();
+        loadSessionManualPersonas();
+        loadSessionWorkers();
+        seedSessionWorkersFromHarvest();
+      } catch (e) {
+        bootLog_("harvest-restore-err");
+      }
       // Si había altas manuales en el registro del día, rehidratarlas en sesión
-      (state.harvest.workers || []).forEach((w) => {
-        if (w?.manual && w.dni && w.nombre) {
-          rememberSessionPersona(w.dni, w.nombre);
-        }
-      });
-      Object.entries(state.sessionWorkers || {}).forEach(([dni, info]) => {
-        if (info?.manual) rememberSessionPersona(dni, info.nombre);
-      });
-      state.guias = (state.guias || []).flatMap((g) => migrateGuiaList(g));
-      // Migración: fundo global de sesión → cada guía sin fundo
-      {
+      try {
+        (state.harvest.workers || []).forEach((w) => {
+          if (w?.manual && w.dni && w.nombre) {
+            rememberSessionPersona(w.dni, w.nombre);
+          }
+        });
+        Object.entries(state.sessionWorkers || {}).forEach(([dni, info]) => {
+          if (info?.manual) rememberSessionPersona(dni, info.nombre);
+        });
+        state.guias = (state.guias || []).flatMap((g) => migrateGuiaList(g));
         const sessionFundo = normalizeFundo(state.session.fundo) || "";
         state.guias.forEach((g) => {
           if (!normalizeFundo(g.fundo) && sessionFundo) g.fundo = sessionFundo;
         });
+      } catch {
+        /* ignore */
       }
 
       // Data local al instante: DNI/QR validan sin esperar internet
-      hydrateSupervisoresFromStorage();
-      hydratePersonasFromStorage();
+      try {
+        hydrateSupervisoresFromStorage();
+        hydratePersonasFromStorage();
+      } catch {
+        /* ignore */
+      }
 
-      // Pantalla YA (no dejar blanco mientras carga datos)
-      // Auth vigente gana sobre flag viejo de logout (quedaba tras updates)
+      // Pantalla YA — no esperar API / Netlify / sync
+      bootLog_("first-paint");
       if (authenticatedDni() && authenticatedToken()) {
         clearLoggedOutFlag();
       }
       restoreIdentityFromVinculo_();
-      // Si hay auth en localStorage pero faltó identity (pestaña nueva), reconstruir
       if (!getIdentity()?.dni) {
         const authDni = authenticatedDni();
         const authTok = authenticatedToken();
@@ -14967,7 +15074,6 @@
         }
       }
       if (wasLoggedOut()) {
-        // Solo logout explícito (botón cerrar sesión)
         clearAuthenticatedSession();
         setIdentity(null);
         document.documentElement.classList.remove("has-session");
@@ -14977,7 +15083,6 @@
         document.documentElement.classList.add("has-session");
         showMainFlow();
       } else if (authenticatedDni() && authenticatedToken()) {
-        // Auth válida: entrar YA (no pintar login ni un frame).
         if (!getIdentity()?.dni) {
           const authDni = authenticatedDni();
           const persona = lookupSupervisor(authDni) || {};
@@ -14991,7 +15096,6 @@
         document.documentElement.classList.add("has-session");
         showMainFlow();
       } else {
-        // Sin sesión: login. NO borrar auth a ciegas (evita pérdida por race).
         document.documentElement.classList.remove("has-session");
         showSecurityLogin("", { force: true });
       }
@@ -15004,12 +15108,17 @@
       warmTabShells().catch(() => {});
       document.body.classList.remove("app-booting");
       document.body.classList.add("app-ready");
-      // Failsafe: si por algún motivo no se ocultó el splash, quitarlo al terminar init
-      requestAnimationFrame(() =>
-        requestAnimationFrame(() => markAppEntered_())
-      );
-      if (actionLoaderMsg) hideAppLoader();
-      else hideAppLoader(true);
+      markAppEntered_();
+      bootLog_("ui-ready");
+      // Animación de “iniciando sesión” (si había) DESPUÉS del primer paint
+      sessionBootPromise
+        .then((bootHandled) => {
+          if (!bootHandled && actionLoaderMsg) showAppLoader(actionLoaderMsg);
+          if (actionLoaderMsg) hideAppLoader();
+          else hideAppLoader(true);
+        })
+        .catch(() => hideAppLoader(true));
+      if (!actionLoaderMsg) hideAppLoader(true);
       setInterval(updateClock, 30000);
 
       // Tras update: desbloquear teclado/UI y no re-disparar el modal
@@ -15326,13 +15435,25 @@
   });
 
   // Failsafe: error JS no debe dejar pantalla negra
-  window.addEventListener("error", () => {
+  window.addEventListener("error", (ev) => {
+    bootLog_("js-error");
+    try {
+      console.warn("[qb-boot]", ev?.message || "error");
+    } catch {
+      /* ignore */
+    }
     ensureLightCanvas_();
-    if (state.bootDone || state._initStarted) markAppEntered_();
+    if (state._initStarted) forceRevealAppUi_();
   });
-  window.addEventListener("unhandledrejection", () => {
+  window.addEventListener("unhandledrejection", (ev) => {
+    bootLog_("promise-reject");
+    try {
+      console.warn("[qb-boot]", ev?.reason || "reject");
+    } catch {
+      /* ignore */
+    }
     ensureLightCanvas_();
-    if (state.bootDone || state._initStarted) markAppEntered_();
+    if (state._initStarted) forceRevealAppUi_();
   });
 
   if (document.readyState === "loading") {

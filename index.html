@@ -64,14 +64,14 @@
     })();
   </script>
   <link rel="prefetch" href="/registro/" />
-  <link rel="stylesheet" href="/styles.css?v=566" />
-  <script src="/vendor/sweetalert2.all.min.js?v=566" defer></script>
-  <script src="/vendor/jsQR.min.js?v=566" defer></script>
-  <script src="/vendor/scanner.js?v=566" defer></script>
-  <script src="/vendor/voice.js?v=566" defer></script>
-  <script src="/icons.js?v=566" defer></script>
-  <script src="/api-config.js?v=566" defer></script>
-  <script src="/app.js?v=566" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=567" />
+  <script src="/vendor/sweetalert2.all.min.js?v=567" defer></script>
+  <script src="/vendor/jsQR.min.js?v=567" defer></script>
+  <script src="/vendor/scanner.js?v=567" defer></script>
+  <script src="/vendor/voice.js?v=567" defer></script>
+  <script src="/icons.js?v=567" defer></script>
+  <script src="/api-config.js?v=567" defer></script>
+  <script src="/app.js?v=567" defer></script>
 </head>
 <body data-page="scan" class="app-booting">
   <div id="appEntrySplash" aria-hidden="true">
@@ -86,6 +86,30 @@
         setTimeout(function () {
           location.replace("/registro/");
         }, 60);
+      } catch (e) {}
+    })();
+  </script>
+  <script>
+    (function () {
+      try {
+        document.documentElement.style.background = "#fff";
+        setTimeout(function () {
+          try {
+            if (document.documentElement.classList.contains("app-entered")) return;
+            document.documentElement.style.background = "#fff";
+            if (document.body) {
+              document.body.style.background = "#fff";
+              document.body.classList.remove("app-booting");
+              document.body.classList.add("app-ready");
+            }
+            var s = document.getElementById("appEntrySplash");
+            if (s) {
+              s.hidden = false;
+              s.style.display = "flex";
+              s.style.background = "#fff";
+            }
+          } catch (e2) {}
+        }, 3200);
       } catch (e) {}
     })();
   </script>
@@ -171,6 +195,7 @@
   </div>
 </body>
 </html>
+
 
 
 

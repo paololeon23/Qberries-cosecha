@@ -190,8 +190,13 @@ body {
  * Con sesión, la app aparece de inmediato: cambiar de pestaña no debe verse
  * como una recarga.
  */
-html:not(.has-session) body.app-booting .phone {
+/* Con splash de entrada: el phone puede quedar debajo (blanco). Sin splash y sin sesión, ocultar phone. */
+html:not(.has-session) body.app-booting:not(:has(#appEntrySplash)) .phone {
   visibility: hidden;
+}
+html:not(.has-session) body.app-booting #appEntrySplash {
+  display: flex !important;
+  background: #ffffff !important;
 }
 html:not(.has-session) body.app-booting {
   background: var(--bg);

@@ -1,4 +1,4 @@
-const CACHE = "qb-supervisores-v566";
+const CACHE = "qb-supervisores-v567";
 const CORE_ASSETS = [
   "/",
   "/index.html",
@@ -290,49 +290,79 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Navegación: cache-first (apertura rápida 3G/offline · evita pantalla negra)
+  function fetchWithTimeout_(request, ms) {
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl
+      ? setTimeout(() => {
+          try {
+            ctrl.abort();
+          } catch (_) {}
+        }, ms)
+      : 0;
+    return fetch(request, ctrl ? { signal: ctrl.signal } : undefined)
+      .then((res) => {
+        if (timer) clearTimeout(timer);
+        return res;
+      })
+      .catch((err) => {
+        if (timer) clearTimeout(timer);
+        throw err;
+      });
+  }
+
+  // Navegación: cache-first YA (cold start iPhone). Sin caché: red con timeout corto.
   if (req.mode === "navigate") {
     event.respondWith(
       (async () => {
         const cached = await matchNavPage_(url);
-        const netPromise = fetch(req)
-          .then((res) => {
-            if (res) putInCache(req, res);
-            return res;
-          })
-          .catch(() => null);
         if (cached) {
-          netPromise.catch(() => {});
+          // Revalidate en segundo plano; no bloquear paint
+          fetchWithTimeout_(req, 4000)
+            .then((res) => {
+              if (res) putInCache(req, res);
+            })
+            .catch(() => {});
           return cached;
         }
-        return (await netPromise) || offlineHtml_();
+        try {
+          const res = await fetchWithTimeout_(req, 3500);
+          if (res) {
+            putInCache(req, res);
+            return res;
+          }
+        } catch (_) {}
+        return offlineHtml_();
       })()
     );
     return;
   }
 
-  // Shell/estáticos: cache-first + revalidate
+  // Shell/estáticos: preferir match EXACTO (?v=) para no mezclar versiones
   if (isShellAsset(url)) {
     event.respondWith(
       (async () => {
         let cached = null;
         try {
-          cached = await caches.match(req, { ignoreSearch: true });
+          cached = await caches.match(req);
+          if (!cached) cached = await caches.match(req, { ignoreSearch: true });
         } catch (_) {
           cached = null;
         }
-        const netPromise = fetch(req)
-          .then((res) => {
-            if (res) putInCache(req, res);
-            return res;
-          })
-          .catch(() => null);
         if (cached) {
-          netPromise.catch(() => {});
+          fetchWithTimeout_(req, 5000)
+            .then((res) => {
+              if (res) putInCache(req, res);
+            })
+            .catch(() => {});
           return cached;
         }
-        const net = await netPromise;
-        if (net) return net;
+        try {
+          const res = await fetchWithTimeout_(req, 4000);
+          if (res) {
+            putInCache(req, res);
+            return res;
+          }
+        } catch (_) {}
         return offlineResponse_(req);
       })()
     );
