@@ -41,7 +41,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v548";
+  const APP_VERSION = "v549";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -13131,10 +13131,28 @@
   /** Quita overlay/clases que bloquean teclado y toques. */
   function unlockVersionUi_() {
     try {
+      clearTimeout(state.versionReloadTimer);
+      clearTimeout(state.versionFailsafeTimer);
+    } catch {
+      /* ignore */
+    }
+    try {
       const modal = $("#versionModal");
       if (modal) {
         modal.hidden = true;
         modal.setAttribute("hidden", "");
+      }
+    } catch {
+      /* ignore */
+    }
+    try {
+      const btn = $("#btnVersionReload");
+      if (btn) {
+        btn.disabled = false;
+        btn.removeAttribute("disabled");
+        if (/actualizando/i.test(String(btn.textContent || ""))) {
+          btn.textContent = "Actualizar ahora";
+        }
       }
     } catch {
       /* ignore */
@@ -13151,6 +13169,20 @@
     hideAppLoader(true);
     hideSessionBootLoader(true);
     navigationLocked = false;
+  }
+
+  function kickVersionReload_(ver) {
+    const target = String(ver || state.pendingRemoteVersion || "").trim();
+    forceVersionReload(target).catch(() => {
+      unlockVersionUi_();
+      try {
+        location.replace(
+          `${versionReloadDest_()}?updated=1&_v=${Date.now()}`
+        );
+      } catch {
+        location.reload();
+      }
+    });
   }
 
   function versionReloadCooldownActive_() {
@@ -13183,13 +13215,18 @@
 
   /** Actualización: recarga limpia SIN cerrar sesión (login se mantiene). */
   async function forceVersionReload(remoteVersion) {
+    if (state.versionReloadRunning) return;
+    state.versionReloadRunning = true;
     clearTimeout(state.versionReloadTimer);
+    clearTimeout(state.versionFailsafeTimer);
     state.versionUpdatePending = true;
     const ver = String(
       remoteVersion || state.pendingRemoteVersion || ""
     ).trim();
 
+    // Soltar overlay YA: en Android el await puede tardar y dejaba botones muertos
     unlockVersionUi_();
+    state.versionUpdatePending = true;
 
     try {
       if (ver) sessionStorage.setItem(VERSION_EXPECT_KEY, ver);
@@ -13240,12 +13277,24 @@
     })();
 
     try {
-      await Promise.race([hardReset, tick(700)]);
+      await Promise.race([hardReset, tick(450)]);
     } catch {
       /* ignore */
     }
 
-    location.replace(`${dest}?updated=1&_v=${Date.now()}`);
+    try {
+      location.replace(`${dest}?updated=1&_v=${Date.now()}`);
+    } catch {
+      location.href = `${dest}?updated=1&_v=${Date.now()}`;
+    } finally {
+      // Si el navigate no corre (WebView raro), no dejar UI trabada
+      state.versionReloadRunning = false;
+      window.setTimeout(() => {
+        if (document.body.classList.contains("version-modal-open")) {
+          unlockVersionUi_();
+        }
+      }, 1200);
+    }
   }
 
   function ensureVersionModal() {
@@ -13263,25 +13312,20 @@
       '<img src="/assets/logo-qberries.png" alt="QBerries" />' +
       '<h2 id="versionModalTitle">Nueva versión disponible</h2>' +
       '<p id="versionModalCopy">Hay una actualización. Se actualizará ahora mismo sin cerrar su sesión.</p>' +
-      '<button type="button" class="btn btn-primary btn-block" id="btnVersionReload">Actualizando…</button>' +
+      '<button type="button" class="btn btn-primary btn-block" id="btnVersionReload">Actualizar ahora</button>' +
       "</div>";
     document.body.appendChild(modal);
     const btn = modal.querySelector("#btnVersionReload");
     if (btn) {
       btn.addEventListener("click", () => {
-        forceVersionReload(state.pendingRemoteVersion).catch(() => {
-          unlockVersionUi_();
-          location.replace(
-            `${versionReloadDest_()}?updated=1&_v=${Date.now()}`
-          );
-        });
+        kickVersionReload_(state.pendingRemoteVersion);
       });
     }
     return modal;
   }
 
   function showVersionModal(remoteVersion) {
-    if (state.versionUpdatePending) return;
+    if (state.versionUpdatePending || state.versionReloadRunning) return;
     if (versionReloadCooldownActive_()) return;
     const ver = String(remoteVersion || "").trim();
     if (!ver || ver === APP_VERSION) return;
@@ -13315,22 +13359,23 @@
     }
     const btn = $("#btnVersionReload");
     if (btn) {
-      btn.textContent = "Actualizando…";
-      btn.disabled = true;
+      // Nunca deshabilitar: si el timer falla en Android, el toque aún actualiza
+      btn.textContent = "Actualizar ahora";
+      btn.disabled = false;
+      btn.removeAttribute("disabled");
     }
     modal.hidden = false;
+    modal.removeAttribute("hidden");
     document.body.classList.add("version-modal-open");
 
     clearTimeout(state.versionReloadTimer);
-    // Avisa y actualiza ahí mismo (sesión se mantiene)
-    state.versionReloadTimer = setTimeout(() => {
-      forceVersionReload(ver).catch(() => {
-        unlockVersionUi_();
-        location.replace(
-          `${versionReloadDest_()}?updated=1&_v=${Date.now()}`
-        );
-      });
-    }, 350);
+    clearTimeout(state.versionFailsafeTimer);
+    // Aviso breve + reload (sesión se mantiene)
+    state.versionReloadTimer = setTimeout(() => kickVersionReload_(ver), 280);
+    // Failsafe: si el WebView congela timers, al volver a foco / a los 3s insiste
+    state.versionFailsafeTimer = setTimeout(() => {
+      if (!state.versionReloadRunning) kickVersionReload_(ver);
+    }, 3000);
   }
 
   async function fetchRemoteVersion_(url) {
@@ -14320,12 +14365,7 @@
       submitChangePassword();
     });
     on("#btnVersionReload", "click", () => {
-      forceVersionReload(state.pendingRemoteVersion).catch(() => {
-        unlockVersionUi_();
-        location.replace(
-          `${versionReloadDest_()}?updated=1&_v=${Date.now()}`
-        );
-      });
+      kickVersionReload_(state.pendingRemoteVersion);
     });
   }
 
@@ -14625,6 +14665,7 @@
         if (justUpdated || versionReloadCooldownActive_()) {
           unlockVersionUi_();
           state.versionUpdatePending = false;
+          state.versionReloadRunning = false;
         }
         if (justUpdated) {
           const kept =
@@ -14759,14 +14800,32 @@
           .catch(() => {});
       });
       document.addEventListener("visibilitychange", () => {
-        if (document.hidden || !navigator.onLine) return;
+        if (document.hidden) return;
+        // Si el modal de update quedó a medias (timers Android), insistir / desbloquear
+        if (state.versionUpdatePending && !state.versionReloadRunning) {
+          kickVersionReload_(state.pendingRemoteVersion);
+          return;
+        }
+        if (
+          document.body.classList.contains("version-modal-open") ||
+          document.body.classList.contains("app-busy")
+        ) {
+          const modal = $("#versionModal");
+          if (!modal || modal.hidden) unlockVersionUi_();
+        }
+        if (!navigator.onLine) return;
         flushPendingUploadsOnReconnect();
         checkAccountActive_().catch(() => {});
         // Android a menudo no revisa versión en background → al volver, chequear
         checkCloudVersion().catch(() => {});
       });
       window.addEventListener("focus", () => {
-        if (!navigator.onLine || document.hidden) return;
+        if (document.hidden) return;
+        if (state.versionUpdatePending && !state.versionReloadRunning) {
+          kickVersionReload_(state.pendingRemoteVersion);
+          return;
+        }
+        if (!navigator.onLine) return;
         checkCloudVersion().catch(() => {});
       });
       window.addEventListener("offline", () => {
@@ -14830,6 +14889,14 @@
         }
       }
     } catch (err) {
+      // Si init falla, NUNCA dejar app-busy / modal tapando botones
+      try {
+        state.versionUpdatePending = false;
+        state.versionReloadRunning = false;
+        unlockVersionUi_();
+      } catch {
+        /* ignore */
+      }
       if (getPage() === "scan") showSecurityLogin("");
       else goTo("scan", true);
       const msg = $("#secMsg") || $("#pinMsg");
@@ -14852,6 +14919,11 @@
   window.addEventListener("pageshow", (e) => {
     navigationLocked = false;
     unlockVersionUi_();
+    state.versionReloadRunning = false;
+    // bfcache / volver atrás: no dejar pending eterno sin poder tocar
+    if (state.versionUpdatePending) {
+      state.versionUpdatePending = false;
+    }
     if (!e.persisted) return;
     refreshTopnav();
   });
