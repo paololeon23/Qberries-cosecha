@@ -41,7 +41,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v557";
+  const APP_VERSION = "v558";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -241,70 +241,20 @@
     return String(window.QB_SCRIPT?.EXCEL_DRIVE || "").trim();
   }
 
-  /** null=aún no probado · true=npm start · false=Live Server u otro sin proxy */
-  let localGasProxyOk_ = null;
-  let localGasProxyWarned_ = false;
-
-  function warnLocalGasProxyMissing_() {
-    if (localGasProxyWarned_) return;
-    localGasProxyWarned_ = true;
-    toast(
-      "Local: cierre Live Server y use npm start (proxy Apps Script)"
-    );
-    console.warn(
-      "[QBerries] Está usando Live Server u otro static server. " +
-        "POST a /api/gas-proxy da 405. Ejecute: npm start"
-    );
-  }
-
-  async function ensureLocalGasProxy_() {
-    if (!isLocalDev()) return false;
-    if (localGasProxyOk_ !== null) return localGasProxyOk_;
-    try {
-      const res = await fetch("/api/gas-proxy?ping=1", {
-        method: "GET",
-        cache: "no-store",
-      });
-      const data = await res.json().catch(() => null);
-      localGasProxyOk_ = !!(res.ok && data?.proxy === true);
-    } catch {
-      localGasProxyOk_ = false;
-    }
-    if (!localGasProxyOk_) warnLocalGasProxyMissing_();
-    return localGasProxyOk_;
-  }
-
   /**
-   * En local (npm start) pasa por /api/gas-proxy para evitar CORS.
-   * En Netlify/producción: POST directo a /exec.
+   * Misma lógica que tus otros proyectos QBerries:
+   * POST directo a Apps Script /exec (text/plain · sin preflight).
+   * Probar en Netlify / celular — no en Live Server.
    */
   function appsScriptRequestUrl_(directUrl) {
-    const url = String(directUrl || "").trim();
-    if (!url) return "";
-    if (isLocalDev()) {
-      // Solo si el ping confirmó proxy; si no, no dispare 405 en bucle
-      if (localGasProxyOk_ === false) return "";
-      return `/api/gas-proxy?url=${encodeURIComponent(url)}`;
-    }
-    return url;
+    return String(directUrl || "").trim();
   }
 
   /**
    * POST directo a Code.gs (text/plain evita preflight CORS).
    */
   async function postSupervisoresToAppsScript(action, payload) {
-    if (isLocalDev()) {
-      const okProxy = await ensureLocalGasProxy_();
-      if (!okProxy) {
-        return {
-          ok: false,
-          error:
-            "Local sin proxy: cierre Live Server y ejecute npm start",
-        };
-      }
-    }
-    const direct = scriptSupervisoresUrl();
-    const url = appsScriptRequestUrl_(direct);
+    const url = appsScriptRequestUrl_(scriptSupervisoresUrl());
     if (!url) {
       return {
         ok: false,
@@ -324,14 +274,6 @@
         headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify(body),
       });
-      if (res.status === 405 && isLocalDev()) {
-        localGasProxyOk_ = false;
-        warnLocalGasProxyMissing_();
-        return {
-          ok: false,
-          error: "Local sin proxy: cierre Live Server y ejecute npm start",
-        };
-      }
       const text = await res.text();
       const parsed = parseAppsScriptJson(text);
       if (!parsed) {
@@ -344,9 +286,7 @@
     } catch {
       return {
         ok: false,
-        error: isLocalDev()
-          ? "Local: use npm start (no Live Server)"
-          : "No se pudo contactar Code.gs. Revise internet y la URL /exec.",
+        error: "No se pudo contactar Code.gs. Revise internet y la URL /exec.",
       };
     }
   }
@@ -367,17 +307,7 @@
    * text/plain evita preflight CORS con Apps Script.
    */
   async function postGuiasToAppsScript(data) {
-    if (isLocalDev()) {
-      const okProxy = await ensureLocalGasProxy_();
-      if (!okProxy) {
-        return {
-          ok: false,
-          message: "Local sin proxy: cierre Live Server y ejecute npm start",
-        };
-      }
-    }
-    const direct = scriptGuiasUrl();
-    const url = appsScriptRequestUrl_(direct);
+    const url = appsScriptRequestUrl_(scriptGuiasUrl());
     if (!url) throw new Error("Falta URL de guías en api-config.js");
     if (!data || typeof data !== "object") {
       return { ok: false, message: "Payload de guías vacío" };
@@ -391,14 +321,6 @@
         data,
       }),
     });
-    if (res.status === 405 && isLocalDev()) {
-      localGasProxyOk_ = false;
-      warnLocalGasProxyMissing_();
-      return {
-        ok: false,
-        message: "Local sin proxy: cierre Live Server y ejecute npm start",
-      };
-    }
     const text = await res.text();
     const parsed = parseAppsScriptJson(text);
     if (!parsed) {
@@ -448,8 +370,8 @@
 
   /** GET rápido al Sheet de guías (por fecha y DNI opcional). */
   async function fetchGuiasDayFromServer(fecha, dni) {
-    const direct = scriptGuiasUrl();
-    if (!direct || !navigator.onLine) return null;
+    const base = appsScriptRequestUrl_(scriptGuiasUrl());
+    if (!base || !navigator.onLine) return null;
     const qs = new URLSearchParams({
       action: "listarGuias",
       fecha: fecha || todayISO(),
@@ -457,8 +379,7 @@
     });
     const dniQ = String(dni || "").replace(/\D/g, "");
     if (dniQ) qs.set("dni", dniQ);
-    const target = `${direct}?${qs.toString()}`;
-    const url = appsScriptRequestUrl_(target);
+    const url = `${base}?${qs.toString()}`;
     try {
       const res = await fetch(url, {
         method: "GET",
@@ -596,8 +517,7 @@
   }
 
   async function uploadHarvestExcelToDrive(snapshot, opts = {}) {
-    const direct = scriptExcelDriveUrl();
-    const url = appsScriptRequestUrl_(direct);
+    const url = appsScriptRequestUrl_(scriptExcelDriveUrl());
     if (!url) {
       return {
         ok: false,
@@ -4967,31 +4887,17 @@
 
   function flushPendingUploadsOnReconnect() {
     if (!navigator.onLine) return;
-    // Local + Live Server: no spamear miles de POST 405
-    if (isLocalDev() && localGasProxyOk_ === false) {
-      warnLocalGasProxyMissing_();
-      return;
-    }
-    const run = () => {
-      ensureNotifyPermission().catch(() => {});
-      clearCloudQueueRetryDelays_();
-      flushDriveQueue().catch(() => {});
-      // Guías van directo a Apps Script: NUNCA esperar Netlify
-      flushCloudDataQueue().catch(() => {});
-      ensureCloudReady_(2000)
-        .then((ok) => {
-          if (ok) flushVinculoQueue().catch(() => {});
-        })
-        .catch(() => {});
-      registerBackgroundSync_();
-    };
-    if (isLocalDev() && localGasProxyOk_ === null) {
-      ensureLocalGasProxy_().then((ok) => {
-        if (ok) run();
-      });
-      return;
-    }
-    run();
+    ensureNotifyPermission().catch(() => {});
+    clearCloudQueueRetryDelays_();
+    flushDriveQueue().catch(() => {});
+    // Guías van directo a Apps Script: NUNCA esperar Netlify
+    flushCloudDataQueue().catch(() => {});
+    ensureCloudReady_(2000)
+      .then((ok) => {
+        if (ok) flushVinculoQueue().catch(() => {});
+      })
+      .catch(() => {});
+    registerBackgroundSync_();
   }
 
   async function flushVinculoQueue() {
