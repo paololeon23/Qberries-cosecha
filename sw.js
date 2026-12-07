@@ -1,4 +1,4 @@
-const CACHE = "qb-supervisores-v562";
+const CACHE = "qb-supervisores-v564";
 const CORE_ASSETS = [
   "/",
   "/index.html",
@@ -23,6 +23,10 @@ const CORE_ASSETS = [
   "/assets/splash-1179x2556.png",
   "/assets/splash-1290x2796.png",
   "/assets/splash-1125x2436.png",
+  "/assets/splash-1242x2688.png",
+  "/assets/splash-828x1792.png",
+  "/assets/splash-750x1334.png",
+  "/assets/splash-1242x2208.png",
   "/data/supervisores-cosecha.json",
   "/data/lotes-licapa.json",
   "/data/grupos-licapa.json",
@@ -38,6 +42,8 @@ const LAZY_ASSETS = [
   "/vendor/jspdf.umd.min.js",
   "/vendor/qrcode.min.js",
 ];
+
+const SHELL_EXT = /\.(?:css|js|png|jpg|jpeg|webp|svg|json|woff2?)$/i;
 
 function putInCache(req, res) {
   if (!res || !res.ok) return;
@@ -67,12 +73,15 @@ self.addEventListener("install", (event) => {
       const required = [
         "/",
         "/index.html",
+        "/registro/",
         "/registro/index.html",
         "/vinculo/index.html",
         "/styles.css",
         "/api-config.js",
         "/app.js",
         "/icons.js",
+        "/assets/logo-qberries.png",
+        "/assets/splash-startup.png",
         "/vendor/sweetalert2.all.min.js",
         "/data/trabajadores.json",
         "/data/supervisores-cosecha.json",
@@ -109,7 +118,6 @@ async function askClientsToFlush_() {
     type: "window",
     includeUncontrolled: true,
   });
-  // App minimizada / 2.º plano: pedir flush a todas las ventanas abiertas
   for (const client of clients) {
     try {
       client.postMessage({ type: "FLUSH_QUEUES" });
@@ -117,12 +125,9 @@ async function askClientsToFlush_() {
       /* ignore */
     }
   }
-  // Si no hay ventana (app cerrada del todo), no se puede leer localStorage aquí.
-  // Al reabrir, init/pageshow hace flush de inmediato.
   return clients.length;
 }
 
-// Red recuperada a nivel SW: insistir en flush (Android a veces no dispara "online" a la página)
 self.addEventListener("online", () => {
   askClientsToFlush_().catch(() => {});
 });
@@ -156,7 +161,6 @@ self.addEventListener("message", (event) => {
   }
 });
 
-// Cuando vuelve internet (app en 2.º plano): pedir a las pestañas que suban pendientes
 self.addEventListener("sync", (event) => {
   if (event.tag !== "qb-flush-pending") return;
   event.waitUntil(askClientsToFlush_());
@@ -187,26 +191,63 @@ function isApi(url) {
   );
 }
 
-function offlineResponse_(req) {
+function isShellAsset(url) {
+  if (url.origin !== self.location.origin) return false;
+  const p = url.pathname || "";
+  if (CORE_ASSETS.includes(p)) return true;
+  if (LAZY_ASSETS.includes(p)) return true;
+  if (p.startsWith("/assets/") || p.startsWith("/vendor/") || p.startsWith("/data/")) {
+    return true;
+  }
+  return SHELL_EXT.test(p);
+}
+
+async function matchNavPage_(url) {
+  const path = url.pathname || "/";
+  const candidates = [];
+  if (path === "/" || path === "/index.html") {
+    candidates.push("/index.html", "/");
+  } else if (path.startsWith("/registro")) {
+    candidates.push("/registro/index.html", "/registro/", path);
+  } else if (path.startsWith("/vinculo")) {
+    candidates.push("/vinculo/index.html", "/vinculo/", path);
+  } else if (path.startsWith("/instalar")) {
+    candidates.push("/instalar/index.html", "/instalar/", path);
+  } else {
+    candidates.push(path, path.endsWith("/") ? path + "index.html" : path + "/index.html");
+  }
+  // Preferir Registro (start_url) ante fallos offline genéricos
+  candidates.push("/registro/index.html", "/registro/", "/index.html");
+  for (const c of candidates) {
+    try {
+      const hit = await caches.match(c, { ignoreSearch: true });
+      if (hit) return hit;
+    } catch (_) {}
+  }
+  return null;
+}
+
+function offlineHtml_() {
+  return new Response(
+    `<!doctype html><html lang="es"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><meta name="color-scheme" content="light only"/><title>QBerries</title><style>html,body{margin:0;min-height:100%;background:#fff;display:flex;align-items:center;justify-content:center;font-family:system-ui,sans-serif;color:#1a3d1f}img{width:120px;height:auto}</style></head><body><div style="text-align:center"><img src="/assets/logo-qberries.png" alt="QBerries"/><p>Sin conexión · reabra la app</p></div></body></html>`,
+    {
+      status: 503,
+      headers: { "Content-Type": "text/html; charset=utf-8" },
+    }
+  );
+}
+
+async function offlineResponse_(req) {
   const accept = String(req.headers.get("accept") || "");
   if (req.mode === "navigate" || accept.includes("text/html")) {
-    return caches.match("/index.html", { ignoreSearch: true }).then((page) => {
-      return (
-        page ||
-        new Response("<!doctype html><title>Sin conexión</title><h1>Sin conexión</h1>", {
-          status: 503,
-          headers: { "Content-Type": "text/html; charset=utf-8" },
-        })
-      );
-    });
+    const page = await matchNavPage_(new URL(req.url));
+    return page || offlineHtml_();
   }
-  return Promise.resolve(
-    new Response("Sin conexión", {
-      status: 503,
-      statusText: "Offline",
-      headers: { "Content-Type": "text/plain; charset=utf-8" },
-    })
-  );
+  return new Response("Sin conexión", {
+    status: 503,
+    statusText: "Offline",
+    headers: { "Content-Type": "text/plain; charset=utf-8" },
+  });
 }
 
 self.addEventListener("fetch", (event) => {
@@ -245,6 +286,56 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
+  // Navegación: cache-first (apertura rápida 3G/offline · evita pantalla negra)
+  if (req.mode === "navigate") {
+    event.respondWith(
+      (async () => {
+        const cached = await matchNavPage_(url);
+        const netPromise = fetch(req)
+          .then((res) => {
+            if (res) putInCache(req, res);
+            return res;
+          })
+          .catch(() => null);
+        if (cached) {
+          netPromise.catch(() => {});
+          return cached;
+        }
+        return (await netPromise) || offlineHtml_();
+      })()
+    );
+    return;
+  }
+
+  // Shell/estáticos: cache-first + revalidate
+  if (isShellAsset(url)) {
+    event.respondWith(
+      (async () => {
+        let cached = null;
+        try {
+          cached = await caches.match(req, { ignoreSearch: true });
+        } catch (_) {
+          cached = null;
+        }
+        const netPromise = fetch(req)
+          .then((res) => {
+            if (res) putInCache(req, res);
+            return res;
+          })
+          .catch(() => null);
+        if (cached) {
+          netPromise.catch(() => {});
+          return cached;
+        }
+        const net = await netPromise;
+        if (net) return net;
+        return offlineResponse_(req);
+      })()
+    );
+    return;
+  }
+
+  // Resto: red con fallback a caché
   event.respondWith(
     (async () => {
       let cached = null;

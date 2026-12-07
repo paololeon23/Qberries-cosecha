@@ -41,7 +41,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v562";
+  const APP_VERSION = "v564";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -2242,6 +2242,8 @@
     online: typeof navigator !== "undefined" ? navigator.onLine : true,
     /** Último total de pendientes (para avisar al pasar a 0). */
     lastPendingTotal: null,
+    /** Boot UI listo (splash oculto). Resume desde 2.º plano no reinicia. */
+    bootDone: false,
     /** Ya se detectó versión nueva en la nube (evita spam). */
     versionUpdatePending: false,
     versionReloadTimer: 0,
@@ -4138,7 +4140,10 @@
   /** Quita splash blanco+logo cuando la UI real ya está lista. */
   function markAppEntered_() {
     try {
+      state.bootDone = true;
       document.documentElement.classList.add("app-entered");
+      document.documentElement.style.background = "#ffffff";
+      if (document.body) document.body.style.background = "#ffffff";
       const splash = document.getElementById("appEntrySplash");
       if (splash) {
         splash.hidden = true;
@@ -4146,6 +4151,39 @@
       }
     } catch {
       /* ignore */
+    }
+  }
+
+  /** Nunca dejar fondo negro (iOS dark / error JS / resume). */
+  function ensureLightCanvas_() {
+    try {
+      document.documentElement.style.background = "#ffffff";
+      document.documentElement.style.colorScheme = "light only";
+      if (document.body) {
+        document.body.style.background = "#ffffff";
+        document.body.style.colorScheme = "light only";
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /** Soft resume: 2.º plano → primer plano SIN reiniciar la app. */
+  function softResumeFromBackground_() {
+    ensureLightCanvas_();
+    // Si ya entró, no volver a mostrar splash ni re-correr init
+    if (state.bootDone || document.documentElement.classList.contains("app-entered")) {
+      markAppEntered_();
+    }
+    try {
+      updateNetworkUI();
+    } catch {
+      /* ignore */
+    }
+    if (navigator.onLine) {
+      flushPendingUploadsOnReconnect();
+    } else {
+      registerBackgroundSync_();
     }
   }
 
@@ -14796,12 +14834,15 @@
       });
 
       document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState !== "visible" || !navigator.onLine) return;
-        flushPendingUploadsOnReconnect();
-        updateNetworkUI();
-        checkCloudVersion().catch(() => {});
+        if (document.visibilityState !== "visible") {
+          ensureLightCanvas_();
+          return;
+        }
+        softResumeFromBackground_();
+        if (navigator.onLine) checkCloudVersion().catch(() => {});
       });
       window.addEventListener("online", () => {
+        softResumeFromBackground_();
         checkCloudVersion().catch(() => {});
       });
     }
@@ -15128,11 +15169,13 @@
       });
       document.addEventListener("visibilitychange", () => {
         if (document.hidden) {
-          // Al ir a 2.º plano: pedir sync para cuando vuelva la red
+          // Mantener canvas claro en el snapshot de iOS (evita negra al volver)
+          ensureLightCanvas_();
           registerBackgroundSync_();
           return;
         }
-        // Si el modal de update quedó a medias (timers Android), insistir / desbloquear
+        // Soft resume: NO reinicializar ni mostrar splash otra vez
+        softResumeFromBackground_();
         if (state.versionUpdatePending && !state.versionReloadRunning) {
           kickVersionReload_(state.pendingRemoteVersion);
           return;
@@ -15144,21 +15187,23 @@
           const modal = $("#versionModal");
           if (!modal || modal.hidden) unlockVersionUi_();
         }
-        if (!navigator.onLine) return;
-        flushPendingUploadsOnReconnect();
         checkAccountActive_().catch(() => {});
-        // Android a menudo no revisa versión en background → al volver, chequear
-        checkCloudVersion().catch(() => {});
+        if (navigator.onLine) checkCloudVersion().catch(() => {});
       });
       window.addEventListener("focus", () => {
         if (document.hidden) return;
+        softResumeFromBackground_();
         if (state.versionUpdatePending && !state.versionReloadRunning) {
           kickVersionReload_(state.pendingRemoteVersion);
           return;
         }
-        if (!navigator.onLine) return;
-        flushPendingUploadsOnReconnect();
-        checkCloudVersion().catch(() => {});
+        if (navigator.onLine) checkCloudVersion().catch(() => {});
+      });
+      window.addEventListener("pagehide", () => {
+        ensureLightCanvas_();
+      });
+      window.addEventListener("freeze", () => {
+        ensureLightCanvas_();
       });
       window.addEventListener("offline", () => {
         state.online = false;
@@ -15248,6 +15293,10 @@
       });
       return;
     }
+    // Evitar doble init (pageshow + DOMContentLoaded en algunos WebViews)
+    if (state._initStarted) return;
+    state._initStarted = true;
+    ensureLightCanvas_();
     init();
   }
 
@@ -15255,13 +15304,35 @@
     navigationLocked = false;
     unlockVersionUi_();
     state.versionReloadRunning = false;
+    ensureLightCanvas_();
     // bfcache / volver atrás: no dejar pending eterno sin poder tocar
     if (state.versionUpdatePending) {
       state.versionUpdatePending = false;
     }
-    if (navigator.onLine) flushPendingUploadsOnReconnect();
-    if (!e.persisted) return;
-    refreshTopnav();
+    // Recuperación desde bfcache: soft resume, SIN reiniciar
+    if (e.persisted) {
+      softResumeFromBackground_();
+      try {
+        refreshTopnav();
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+    // Apertura normal: si ya bootó (p.ej. pageshow extra), solo soft resume
+    if (state.bootDone) {
+      softResumeFromBackground_();
+    }
+  });
+
+  // Failsafe: error JS no debe dejar pantalla negra
+  window.addEventListener("error", () => {
+    ensureLightCanvas_();
+    if (state.bootDone || state._initStarted) markAppEntered_();
+  });
+  window.addEventListener("unhandledrejection", () => {
+    ensureLightCanvas_();
+    if (state.bootDone || state._initStarted) markAppEntered_();
   });
 
   if (document.readyState === "loading") {
