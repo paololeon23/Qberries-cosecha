@@ -72,23 +72,40 @@ html.is-computer body {
   overflow: hidden !important;
   background: #f3f6f1 !important;
 }
+/* PC: ocultar TODO (login incluido). Solo queda el aviso. */
+html.is-computer body > *:not(#computerBlock) {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
 html.is-computer .stage,
 html.is-computer .phone,
 html.is-computer .app-tabbar,
 html.is-computer .app-loader,
 html.is-computer .session-boot,
-html.is-computer .app-boot-msg {
+html.is-computer .app-boot-msg,
+html.is-computer .security-screen,
+html.is-computer .auth-login-screen,
+html.is-computer .change-pass-screen,
+html.is-computer .version-modal,
+html.is-computer .session-screen,
+html.is-computer .toast {
   display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
 }
 .computer-block {
   display: none;
 }
-html.is-computer .computer-block {
+html.is-computer .computer-block,
+html.is-computer #computerBlock {
   display: grid !important;
+  visibility: visible !important;
+  pointer-events: auto !important;
   place-items: center;
   position: fixed;
   inset: 0;
-  z-index: 200000;
+  z-index: 2147483646;
   padding: 28px;
   background: #f3f6f1;
 }

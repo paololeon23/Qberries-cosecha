@@ -41,7 +41,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v550";
+  const APP_VERSION = "v551";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -1261,10 +1261,31 @@
     const blocked = isComputerScreen();
     if (!blocked) {
       document.documentElement.classList.remove("is-computer");
-      return;
+      return false;
     }
     document.documentElement.classList.add("is-computer");
     ensureComputerBlock();
+    // Login / app no deben vivir detrás del aviso en PC
+    try {
+      const login = $("#securityScreen");
+      if (login) {
+        login.hidden = true;
+        login.setAttribute("hidden", "");
+      }
+      const change = $("#changePassScreen");
+      if (change) {
+        change.hidden = true;
+        change.setAttribute("hidden", "");
+      }
+      const modal = $("#versionModal");
+      if (modal) {
+        modal.hidden = true;
+        modal.setAttribute("hidden", "");
+      }
+    } catch {
+      /* ignore */
+    }
+    return true;
   }
 
   function applyPlatformClass() {
@@ -4034,6 +4055,7 @@
   }
 
   function showSecurityLogin(msg, opts = {}) {
+    if (syncComputerBlock()) return;
     state.scanProcessing = false;
     hideAppLoader(true);
     setQrLoading(false);
@@ -14540,6 +14562,12 @@
 
   async function init() {
     try {
+      // PC / pantalla de escritorio: solo aviso, sin login ni app
+      if (syncComputerBlock()) {
+        document.body.classList.remove("app-booting");
+        document.body.classList.add("app-ready");
+        return;
+      }
       let actionLoaderMsg = null;
       try {
         actionLoaderMsg = sessionStorage.getItem("qb-action-loader");

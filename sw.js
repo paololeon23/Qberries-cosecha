@@ -1,4 +1,4 @@
-const CACHE = "qb-supervisores-v550";
+const CACHE = "qb-supervisores-v551";
 const CORE_ASSETS = [
   "/",
   "/index.html",
