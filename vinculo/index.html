@@ -20,21 +20,30 @@
     { "prerender": [{ "urls": ["/registro/"], "eagerness": "moderate" }] }
   </script>
   <script>
-    /* Antes de pintar: si ya hay sesión, la app se muestra sin pantalla de carga. */
-    try {
-      if (
-        localStorage.getItem("qb-supervisores-identity-ls") &&
-        localStorage.getItem("qb-supervisores-logout-v1") !== "1"
-      ) {
-        document.documentElement.classList.add("has-session");
-      }
-    } catch (e) {}
+    /* Antes de pintar: sesión = auth o identity (sin pestañeo de login). */
+    (function () {
+      try {
+        if (localStorage.getItem("qb-supervisores-logout-v1") === "1") return;
+        var ok = false;
+        try {
+          var auth = JSON.parse(localStorage.getItem("qb-supervisores-auth-v1") || "null");
+          ok = !!(auth && String(auth.dni || "").replace(/\D/g, "") && auth.token);
+        } catch (e1) {}
+        if (!ok) {
+          try {
+            var id = JSON.parse(localStorage.getItem("qb-supervisores-identity-ls") || "null");
+            ok = !!(id && String(id.dni || "").replace(/\D/g, ""));
+          } catch (e2) {}
+        }
+        if (ok) document.documentElement.classList.add("has-session");
+      } catch (e) {}
+    })();
   </script>
-  <link rel="stylesheet" href="/styles.css?v=559" />
-  <script src="/vendor/sweetalert2.all.min.js?v=559" defer></script>
-  <script src="/icons.js?v=559" defer></script>
-  <script src="/api-config.js?v=559" defer></script>
-  <script src="/app.js?v=559" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=560" />
+  <script src="/vendor/sweetalert2.all.min.js?v=560" defer></script>
+  <script src="/icons.js?v=560" defer></script>
+  <script src="/api-config.js?v=560" defer></script>
+  <script src="/app.js?v=560" defer></script>
 </head>
 <body data-page="vinculo" class="app-booting">
   <div class="computer-block" id="computerBlock" role="alertdialog">

@@ -41,7 +41,7 @@
   const FUNDO_OPTIONS = ["Licapa I", "Licapa II", "Licapa III"];
 /** Ficha de vínculo en pausa: en Vincular se muestra historial de guías. */
   const VINCULO_FORM_PAUSED = true;
-  const APP_VERSION = "v559";
+  const APP_VERSION = "v560";
 
   function normalizeFundo(value) {
     const raw = String(value || "").trim();
@@ -14907,18 +14907,29 @@
         // Solo logout explícito (botón cerrar sesión)
         clearAuthenticatedSession();
         setIdentity(null);
+        document.documentElement.classList.remove("has-session");
         showSecurityLogin("", { force: true });
       } else if (hasQrLogin()) {
         sessionStorage.setItem(SESSION_KEY, "1");
         document.documentElement.classList.add("has-session");
         showMainFlow();
-      } else if (authenticatedDni() && authenticatedToken() && getIdentity()?.dni) {
-        // Auth válida: entrar aunque el catálogo aún no liste el DNI
+      } else if (authenticatedDni() && authenticatedToken()) {
+        // Auth válida: entrar YA (no pintar login ni un frame).
+        if (!getIdentity()?.dni) {
+          const authDni = authenticatedDni();
+          const persona = lookupSupervisor(authDni) || {};
+          setIdentity({
+            dni: authDni,
+            nombre: persona.nombre || "",
+            cargo: persona.cargo || "SUPERVISOR DE COSECHA",
+          });
+        }
         sessionStorage.setItem(SESSION_KEY, "1");
         document.documentElement.classList.add("has-session");
         showMainFlow();
       } else {
         // Sin sesión: login. NO borrar auth a ciegas (evita pérdida por race).
+        document.documentElement.classList.remove("has-session");
         showSecurityLogin("", { force: true });
       }
 

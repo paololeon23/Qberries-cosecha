@@ -208,6 +208,13 @@ html.has-session .app-boot-msg {
 html.has-session body.app-booting .phone {
   visibility: visible;
 }
+/* Nunca mostrar "Iniciar sesión" si ya hay sesión (evita susto al reabrir). */
+html.has-session #securityScreen,
+html.has-session #changePassScreen {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
 /* Cambio Inicio / Registro / Vincular: sin overlay, sin fade, sin pestañeo. */
 body.app-tab-switch .phone,
 body.app-tab-switch .stage,
